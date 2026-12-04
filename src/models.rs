@@ -99,6 +99,14 @@ impl ItemCronograma {
     }
 }
 
+/// Contagem regressiva até uma data escolhida (ex.: dia da prova).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Contador {
+    pub id: i64,
+    pub nome: String,
+    pub data: NaiveDate,
+}
+
 /// Conteúdo do arquivo de backup em JSON.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Backup {
@@ -109,4 +117,6 @@ pub struct Backup {
     /// Ausente em backups antigos (versão 1).
     #[serde(default)]
     pub cronograma: Vec<ItemCronograma>,
+    #[serde(default)]
+    pub contadores: Vec<Contador>,
 }

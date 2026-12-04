@@ -6,7 +6,7 @@ use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, Tim
 use eframe::egui::{self, Color32, RichText};
 
 use crate::db::Db;
-use crate::models::{Backup, Dificuldade, EstudoAtivo, ItemCronograma, Revisao, Sessao};
+use crate::models::{Backup, Contador, Dificuldade, EstudoAtivo, ItemCronograma, Revisao, Sessao};
 use crate::revisao::dia_semana;
 
 const VERDE: Color32 = Color32::from_rgb(46, 160, 67);
@@ -70,6 +70,74 @@ fn botoes_dificuldade(ui: &mut egui::Ui) -> Option<Dificuldade> {
         }
     });
     escolha
+}
+
+const MESES: [&str; 12] = [
+    "Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro",
+    "Dezembro",
+];
+
+/// Primeiro dia do mês de `d`.
+fn inicio_mes(d: NaiveDate) -> NaiveDate {
+    d.with_day(1).unwrap_or(d)
+}
+
+/// Calendário mensal em português para escolher um dia.
+/// `mes` é o primeiro dia do mês exibido. Retorna `true` quando um dia é clicado.
+fn calendario(ui: &mut egui::Ui, id: &str, selecionada: &mut NaiveDate, mes: &mut NaiveDate) -> bool {
+    let hoje = Local::now().date_naive();
+    let mut clicou = false;
+    ui.horizontal(|ui| {
+        if ui.button(" < ").on_hover_text("Mês anterior").clicked() {
+            *mes = inicio_mes(*mes - Duration::days(1));
+        }
+        ui.label(RichText::new(format!("{} de {}", MESES[mes.month0() as usize], mes.year())).strong());
+        if ui.button(" > ").on_hover_text("Próximo mês").clicked() {
+            *mes = inicio_mes(*mes + Duration::days(32));
+        }
+        if ui.small_button("Hoje").clicked() {
+            *mes = inicio_mes(hoje);
+        }
+    });
+    egui::Grid::new(id).spacing([6.0, 4.0]).show(ui, |ui| {
+        for nome in ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"] {
+            ui.label(RichText::new(nome).weak());
+        }
+        ui.end_row();
+        let mut coluna = mes.weekday().num_days_from_sunday();
+        for _ in 0..coluna {
+            ui.label("");
+        }
+        let mut dia = *mes;
+        while dia.month() == mes.month() {
+            let mut texto = RichText::new(format!("{:>2}", dia.day())).monospace();
+            if dia == hoje {
+                texto = texto.strong().color(AZUL);
+            }
+            if ui.add(egui::SelectableLabel::new(dia == *selecionada, texto)).clicked() {
+                *selecionada = dia;
+                clicou = true;
+            }
+            coluna += 1;
+            if coluna == 7 {
+                ui.end_row();
+                coluna = 0;
+            }
+            dia += Duration::days(1);
+        }
+    });
+    clicou
+}
+
+/// Texto da contagem regressiva: "faltam 12 dias", "é amanhã", "é hoje", "passou há 3 dias".
+fn texto_contagem(data: NaiveDate, hoje: NaiveDate) -> String {
+    match (data - hoje).num_days() {
+        0 => "é hoje!".into(),
+        1 => "é amanhã".into(),
+        n if n > 1 => format!("faltam {n} dias"),
+        -1 => "foi ontem".into(),
+        n => format!("passou há {} dias", -n),
+    }
 }
 
 /// Janela centralizada usada como diálogo.
@@ -181,7 +249,25 @@ struct AlteracaoData {
     id: i64,
     materia: String,
     data: String,
+    /// Mês exibido no calendário.
+    mes: NaiveDate,
     erro: Option<String>,
+}
+
+/// Janela de contadores de dias (com o formulário de novo/edição).
+struct JanelaContadores {
+    /// Contador sendo editado; `None` = novo.
+    editando: Option<i64>,
+    nome: String,
+    data: NaiveDate,
+    mes: NaiveDate,
+    erro: Option<String>,
+}
+
+impl JanelaContadores {
+    fn novo(hoje: NaiveDate) -> Self {
+        Self { editando: None, nome: String::new(), data: hoje, mes: inicio_mes(hoje), erro: None }
+    }
 }
 
 enum AcaoRevisao {
@@ -201,6 +287,9 @@ pub struct EstudosApp {
     sessoes: Vec<Sessao>,
     revisoes: Vec<Revisao>,
     cronograma: Vec<ItemCronograma>,
+    contadores: Vec<Contador>,
+    /// Janela de contadores aberta.
+    janela_contadores: Option<JanelaContadores>,
     /// Aba de aprofundamento ativada pelo usuário.
     aprofundamento_ativo: bool,
     ocultar_concluidos: bool,
@@ -228,6 +317,8 @@ impl EstudosApp {
 
         let mut app = Self {
             cronograma: Vec::new(),
+            contadores: Vec::new(),
+            janela_contadores: None,
             aprofundamento_ativo,
             ocultar_concluidos: false,
             ocultar_aprofundados: false,
@@ -283,12 +374,17 @@ impl EstudosApp {
             Ok(c) => self.cronograma = c,
             Err(e) => self.erro(format!("Erro ao ler o cronograma: {e}")),
         }
+        match self.db.listar_contadores() {
+            Ok(c) => self.contadores = c,
+            Err(e) => self.erro(format!("Erro ao ler os contadores: {e}")),
+        }
     }
 
     fn algum_dialogo_aberto(&self) -> bool {
         self.ativo.as_ref().is_some_and(|a| a.fim.is_some())
             || self.revisao_pendente.is_some()
             || self.perguntar_revisao.is_some()
+            || self.janela_contadores.is_some()
             || self.alterar_data.is_some()
             || self.edicao.is_some()
             || self.excluir.is_some()
@@ -450,6 +546,14 @@ impl EstudosApp {
                     let cor_atraso = if atrasadas > 0 { VERMELHO } else { ui.visuals().text_color() };
                     ui.label(RichText::new(format!("Atrasadas: {atrasadas}")).size(16.0).strong().color(cor_atraso));
 
+                    // Contador mais próximo que ainda não passou.
+                    if let Some(c) = self.contadores.iter().filter(|c| c.data >= hoje).min_by_key(|c| c.data) {
+                        ui.separator();
+                        let texto = format!("{}: {}", c.nome, texto_contagem(c.data, hoje));
+                        let resp = ui.label(RichText::new(texto).size(16.0).strong().color(AMARELO));
+                        resp.on_hover_text(format!("{} ({})", fmt_data(c.data), dia_semana(c.data)));
+                    }
+
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let texto_tema = if self.tema_escuro { "Tema claro" } else { "Tema escuro" };
                         if ui.button(texto_tema).clicked() {
@@ -459,6 +563,9 @@ impl EstudosApp {
                             if let Err(e) = self.db.set_estado("tema", valor) {
                                 self.erro(format!("Erro ao salvar o tema: {e}"));
                             }
+                        }
+                        if ui.button("Contador de dias").clicked() {
+                            self.janela_contadores = Some(JanelaContadores::novo(hoje));
                         }
                         if ui.button("Importar backup").clicked() {
                             self.escolher_backup();
@@ -612,6 +719,7 @@ impl EstudosApp {
                         id,
                         materia: r.materia.clone(),
                         data: fmt_data(r.data_revisao),
+                        mes: inicio_mes(r.data_revisao),
                         erro: None,
                     });
                 }
@@ -831,6 +939,99 @@ impl EstudosApp {
     // ---------- diálogos ----------
 
     fn dialogos(&mut self, ctx: &egui::Context) {
+        // Contadores de dias: lista + formulário com calendário.
+        if let Some(janela) = self.janela_contadores.as_mut() {
+            let hoje = Local::now().date_naive();
+            let mut salvar = None;
+            let mut excluir = None;
+            let mut editar = None;
+            let mut fechar = false;
+            dialogo("Contador de dias").show(ctx, |ui| {
+                if self.contadores.is_empty() {
+                    ui.label("Nenhum contador ainda. Crie um abaixo (ex.: \"Prova EFOMM\").");
+                }
+                egui::Grid::new("lista_contadores").striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
+                    for c in &self.contadores {
+                        ui.label(RichText::new(&c.nome).strong());
+                        ui.label(format!("{} ({})", fmt_data(c.data), dia_semana(c.data)));
+                        let cor = if c.data >= hoje { AMARELO } else { ui.visuals().weak_text_color() };
+                        ui.label(RichText::new(texto_contagem(c.data, hoje)).strong().color(cor));
+                        if ui.small_button("Editar").clicked() {
+                            editar = Some(c.clone());
+                        }
+                        if ui.small_button("Excluir").clicked() {
+                            excluir = Some(c.id);
+                        }
+                        ui.end_row();
+                    }
+                });
+                ui.separator();
+                let titulo = if janela.editando.is_some() { "Editar contador" } else { "Novo contador" };
+                ui.label(RichText::new(titulo).strong());
+                ui.horizontal(|ui| {
+                    ui.label("Nome:");
+                    ui.add(egui::TextEdit::singleline(&mut janela.nome).hint_text("Ex.: Prova EFOMM").desired_width(220.0));
+                });
+                ui.label(format!(
+                    "Data: {} ({}) — {}",
+                    fmt_data(janela.data),
+                    dia_semana(janela.data),
+                    texto_contagem(janela.data, hoje)
+                ));
+                calendario(ui, "cal_contador", &mut janela.data, &mut janela.mes);
+                if let Some(erro) = &janela.erro {
+                    ui.label(RichText::new(erro).color(VERMELHO));
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button(if janela.editando.is_some() { "Salvar" } else { "Adicionar" }).clicked() {
+                        let nome = janela.nome.trim().to_string();
+                        if nome.is_empty() {
+                            janela.erro = Some("Dê um nome ao contador.".into());
+                        } else {
+                            salvar = Some((janela.editando, nome, janela.data));
+                        }
+                    }
+                    if janela.editando.is_some() && ui.button("Cancelar edição").clicked() {
+                        *janela = JanelaContadores::novo(hoje);
+                    }
+                    if ui.button("Fechar").clicked() {
+                        fechar = true;
+                    }
+                });
+            });
+            if let Some(c) = editar {
+                if let Some(j) = self.janela_contadores.as_mut() {
+                    *j = JanelaContadores {
+                        editando: Some(c.id),
+                        nome: c.nome,
+                        data: c.data,
+                        mes: inicio_mes(c.data),
+                        erro: None,
+                    };
+                }
+            }
+            if let Some(id) = excluir {
+                if let Err(e) = self.db.excluir_contador(id) {
+                    self.erro(format!("Erro ao excluir o contador: {e}"));
+                }
+                self.recarregar();
+            }
+            if let Some((id, nome, data)) = salvar {
+                match self.db.salvar_contador(id, &nome, data) {
+                    Ok(()) => {
+                        self.info(format!("Contador \"{nome}\": {}.", texto_contagem(data, hoje)));
+                        self.janela_contadores = Some(JanelaContadores::novo(hoje));
+                        self.recarregar();
+                    }
+                    Err(e) => self.erro(format!("Erro ao salvar o contador: {e}")),
+                }
+            }
+            if fechar {
+                self.janela_contadores = None;
+            }
+        }
+
         // Conteúdo do cronograma concluído: pergunta se quer revisar.
         if let Some(id) = self.perguntar_revisao {
             let titulo = self.cronograma.iter().find(|c| c.id == id).map(|c| c.titulo()).unwrap_or_default();
@@ -936,9 +1137,17 @@ impl EstudosApp {
                     }
                     if let Some(d) = nova {
                         alt.data = fmt_data(d);
+                        alt.mes = inicio_mes(d);
                         alt.erro = None;
                     }
                 });
+                // Calendário para escolher o dia com o mouse.
+                ui.add_space(4.0);
+                let mut escolhida = NaiveDate::parse_from_str(alt.data.trim(), "%d/%m/%Y").unwrap_or(hoje);
+                if calendario(ui, "cal_revisao", &mut escolhida, &mut alt.mes) {
+                    alt.data = fmt_data(escolhida);
+                    alt.erro = None;
+                }
                 if let Some(erro) = &alt.erro {
                     ui.label(RichText::new(erro).color(VERMELHO));
                 }

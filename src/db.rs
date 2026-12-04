@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use chrono::{Local, NaiveDate, NaiveDateTime};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
-use crate::models::{Backup, Dificuldade, EstudoAtivo, ItemCronograma, Revisao, Sessao};
+use crate::models::{Backup, Contador, Dificuldade, EstudoAtivo, ItemCronograma, Revisao, Sessao};
 use crate::revisao::calcular_revisao;
 
 const FMT_DATA_HORA: &str = "%Y-%m-%d %H:%M:%S";
@@ -44,6 +44,11 @@ const ESQUEMA: &str = "
         assunto        TEXT    NOT NULL,
         concluido_em   TEXT,
         aprofundado_em TEXT
+    );
+    CREATE TABLE IF NOT EXISTS contadores (
+        id   INTEGER PRIMARY KEY AUTOINCREMENT,
+        nome TEXT NOT NULL,
+        data TEXT NOT NULL
     );
 ";
 
@@ -346,6 +351,35 @@ impl Db {
         Ok(())
     }
 
+    // ---------- contadores de dias ----------
+
+    pub fn listar_contadores(&self) -> rusqlite::Result<Vec<Contador>> {
+        let mut stmt = self.conn.prepare("SELECT id, nome, data FROM contadores ORDER BY data, nome")?;
+        let linhas = stmt.query_map([], |row| {
+            Ok(Contador { id: row.get(0)?, nome: row.get(1)?, data: ler_data(row, 2)? })
+        })?;
+        linhas.collect()
+    }
+
+    /// Cria (id = None) ou atualiza um contador.
+    pub fn salvar_contador(&self, id: Option<i64>, nome: &str, data: NaiveDate) -> rusqlite::Result<()> {
+        match id {
+            Some(id) => self.conn.execute(
+                "UPDATE contadores SET nome = ?1, data = ?2 WHERE id = ?3",
+                params![nome, txt_d(data), id],
+            )?,
+            None => self
+                .conn
+                .execute("INSERT INTO contadores (nome, data) VALUES (?1, ?2)", params![nome, txt_d(data)])?,
+        };
+        Ok(())
+    }
+
+    pub fn excluir_contador(&self, id: i64) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM contadores WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
     // ---------- backup ----------
 
     pub fn exportar(&self) -> rusqlite::Result<Backup> {
@@ -355,6 +389,7 @@ impl Db {
             sessoes: self.listar_sessoes()?,
             revisoes: self.listar_revisoes(true)?,
             cronograma: self.listar_cronograma()?,
+            contadores: self.listar_contadores()?,
         })
     }
 
@@ -384,6 +419,15 @@ impl Db {
                     r.dominada
                 ],
             )?;
+        }
+        if !b.contadores.is_empty() {
+            tx.execute("DELETE FROM contadores", [])?;
+            for c in &b.contadores {
+                tx.execute(
+                    "INSERT INTO contadores (id, nome, data) VALUES (?1, ?2, ?3)",
+                    params![c.id, c.nome, txt_d(c.data)],
+                )?;
+            }
         }
         // Backups antigos não têm cronograma: nesse caso o atual é mantido.
         if !b.cronograma.is_empty() {

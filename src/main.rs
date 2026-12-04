@@ -7,6 +7,7 @@ mod db;
 mod inicializacao;
 mod logica;
 mod models;
+mod notificacoes;
 mod quadros;
 mod revisao;
 

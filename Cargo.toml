@@ -32,9 +32,9 @@ rfd = "0.15"
 # Imagens coladas e exportadas no quadro (base64)
 base64 = "0.21"
 
-# PDF → imagem com o leitor de PDF do próprio Windows (aba Quadros)
+# PDF → imagem com o leitor de PDF do próprio Windows (aba Quadros) e aviso das revisões
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Data_Pdf", "Foundation", "Storage", "Storage_Streams", "Win32_System_Com"] }
+windows = { version = "0.62", features = ["Data_Pdf", "Foundation", "Storage", "Storage_Streams", "Win32_System_Com", "UI_Notifications", "Data_Xml_Dom"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

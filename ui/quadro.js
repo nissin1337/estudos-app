@@ -647,8 +647,7 @@ const Quadros = (() => {
     }
     if (g && g.tipo === "forma" && g.x1 !== undefined) {
       noMundo();
-      const b = caixaArrasto(g);
-      desenharEl(ctx, comEstilo({ id: "_", t: "forma", g: g.item.gerar(b.x, b.y, b.w, b.h), cor: pref.formas.cor, larg: pref.formas.larg }, pref.formas.estilo), z);
+      desenharEl(ctx, comEstilo({ id: "_", t: "forma", g: gerarArrasto(g), cor: pref.formas.cor, larg: pref.formas.larg }, pref.formas.estilo), z);
     }
     if (g && g.tipo === "conector") {
       noMundo();
@@ -1681,12 +1680,22 @@ const Quadros = (() => {
         }
         break;
       case "forma": {
-        let b = g.x1 === undefined ? null : caixaArrasto(g);
-        if (!b || b.w * ed.cam.z < 6 || b.h * ed.cam.z < 6) {
-          const w = 150 / ed.cam.z, prop = g.item.quadrada ? 1 : g.item.proporcao || 1.4;
-          b = { x: g.x0 - w / 2, y: g.y0 - w / prop / 2, w, h: w / prop };
+        let forma;
+        const arrastou = g.x1 !== undefined && Math.hypot(g.x1 - g.x0, g.y1 - g.y0) * ed.cam.z >= 6;
+        if (eLinha(g.item)) {
+          // Linha/seta: vai de onde começou até onde soltou (clique simples: linha horizontal padrão).
+          if (!arrastou) { const w = 150 / ed.cam.z; g.x0 -= w / 2; g.x1 = g.x0 + w; g.y1 = g.y0; }
+          forma = gerarArrasto(g);
+        } else {
+          let b = arrastou ? caixaArrasto(g) : null;
+          if (!b || b.w * ed.cam.z < 6 || b.h * ed.cam.z < 6) {
+            const w = 150 / ed.cam.z, prop = g.item.quadrada ? 1 : g.item.proporcao || 1.4;
+            b = { x: g.x0 - w / 2, y: g.y0 - w / prop / 2, w, h: w / prop };
+          }
+          forma = g.item.gerar(b.x, b.y, b.w, b.h);
         }
-        const el = comEstilo({ id: novoId(), t: "forma", g: g.item.gerar(b.x, b.y, b.w, b.h), cor: corFixa(pref.formas.cor, b.x + b.w / 2, b.y + b.h / 2), larg: pref.formas.larg, preench: 0 }, pref.formas.estilo);
+        const cb = F.caixaPartes(F.partes(forma, pref.formas.larg));
+        const el = comEstilo({ id: novoId(), t: "forma", g: forma, cor: corFixa(pref.formas.cor, cb.x + cb.w / 2, cb.y + cb.h / 2), larg: pref.formas.larg, preench: 0 }, pref.formas.estilo);
         aplicar([...ed.doc.els, el]);
         escolherFerramenta("selecionar");
         ed.sel = new Set([el.id]);
@@ -1727,6 +1736,21 @@ const Quadros = (() => {
     }
     ed.g = null;
     pedirSobre();
+  }
+
+  const eLinha = (item) => item.grupo === "Linhas" && item.id !== "eixos";
+
+  /** Forma sendo arrastada da biblioteca. Linhas seguem a direção do arrasto (com ímã a cada 45°; Shift prende). */
+  function gerarArrasto(g) {
+    if (!eLinha(g.item)) {
+      const b = caixaArrasto(g);
+      return g.item.gerar(b.x, b.y, b.w, b.h);
+    }
+    const dx = g.x1 - g.x0, dy = g.y1 - g.y0, L = Math.hypot(dx, dy);
+    let ang = Math.atan2(dy, dx);
+    const passo = Math.PI / 4, alvo = Math.round(ang / passo) * passo;
+    if (g.quadrada || Math.abs(ang - alvo) < (5 * Math.PI) / 180) ang = alvo;
+    return { ...g.item.gerar(0, 0, 1, 1), pts: [g.x0, g.y0, g.x0 + L * Math.cos(ang), g.y0 + L * Math.sin(ang)] };
   }
 
   function caixaArrasto(g) {

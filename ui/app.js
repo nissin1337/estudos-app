@@ -1059,6 +1059,8 @@ function modalConfig() {
     <div class="config-bloco">
       <h3>Inicialização</h3>
       <label class="alternar" style="color:var(--texto)"><input type="checkbox" id="iniciar" ${D.iniciar_com_windows ? "checked" : ""}><span class="trilho"></span>Iniciar junto com o Windows</label>
+      <label class="alternar" style="color:var(--texto);margin-top:10px"><input type="checkbox" id="avisos-revisao" ${D.avisos_revisao ? "checked" : ""}><span class="trilho"></span>Avisar as revisões do dia</label>
+      <p class="muito-suave">Uma notificação do Windows, sem som, quando o app abre no dia em que há revisão (ou alguma atrasada).</p>
     </div>
     <div class="config-bloco">
       <h3>Quadros</h3>
@@ -1125,6 +1127,10 @@ function modalConfig() {
     Quadros.atalhos.restaurar();
     desenharAtalhosQuadro(m);
     avisar("Atalhos do quadro voltaram ao padrão");
+  };
+  $("#avisos-revisao", m).onchange = async (e) => {
+    const r = await executar("definir_preferencia", { chave: "avisos_revisao", valor: e.target.checked ? "ligado" : "desligado" });
+    if (!r.ok) e.target.checked = !e.target.checked;
   };
   $("#backup-agora", m).onclick = async () => {
     try { avisar(await invoke("backup_agora")); } catch (e) { avisar(String(e), true); }

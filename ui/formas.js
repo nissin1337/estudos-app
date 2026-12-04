@@ -694,6 +694,12 @@
     if (!fechado) {
       const corda = dist(ini.x, ini.y, fim.x, fim.y);
       if (corda / L > 0.9) return linhaReta(ini, fim, 0);
+      // Quase reta com tremor da mão: nenhum ponto se afasta muito da reta início→fim.
+      if (corda > caixa.diag * 0.85) {
+        let desvio = 0;
+        for (const p of P) desvio = Math.max(desvio, distSeg(p.x, p.y, ini.x, ini.y, fim.x, fim.y));
+        if (desvio < corda * 0.1) return linhaReta(ini, fim, 0);
+      }
       // Seta: haste longa e uma ponta pequena perto do fim da haste.
       const idx = rdp(P, Math.max(L * 0.035, minimo * 0.3));
       if (idx.length >= 3) {

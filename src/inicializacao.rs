@@ -11,7 +11,7 @@ pub const NOME: &str = if cfg!(feature = "cronograma") { "EstudosApp" } else { "
 /// Não abre janela de console ao chamar o reg.exe.
 const SEM_JANELA: u32 = 0x0800_0000;
 
-fn reg(args: &[&str]) -> Result<String, String> {
+pub(crate) fn reg(args: &[&str]) -> Result<String, String> {
     let saida = Command::new("reg")
         .args(args)
         .creation_flags(SEM_JANELA)

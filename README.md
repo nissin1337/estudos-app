@@ -17,6 +17,8 @@ precisa instalar.
 - **Estudo**: cronômetro por matéria e assunto.
 - **Revisões**: o app agenda as revisões espaçadas do que você estudou e mostra o que vence
   hoje; é só marcar "revisei".
+  No dia da revisão, ao ligar o PC, o app avisa com uma notificação do Windows (sem som,
+  uma vez por dia; dá para desligar em Configurações).
 - **Histórico**: tudo o que você já estudou e revisou, com o tempo de cada sessão.
 - **Aprofundamento**: por semana, as matérias que você estudou, para marcar o que já foi
   aprofundado.

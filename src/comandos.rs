@@ -61,6 +61,7 @@ pub struct Dados {
     pasta_backups: String,
     backups_mantidos: usize,
     iniciar_com_windows: bool,
+    avisos_revisao: bool,
     aviso: Option<String>,
 }
 
@@ -69,6 +70,9 @@ pub fn carregar(estado: State<'_, Estado>) -> R<Dados> {
     let mut db = estado.db();
     let sessoes = db.listar_sessoes().map_err(erro("Erro ao ler sessões"))?;
     let padrao = db::pasta_padrao().ok();
+    let revisoes = db.listar_revisoes(false).map_err(erro("Erro ao ler revisões"))?;
+    // Primeira carga do dia: avisa as revisões pendentes (uma vez por dia, sem som).
+    crate::notificacoes::avisar_se_preciso(&db, &revisoes, hoje());
     Ok(Dados {
         com_cronograma: cfg!(feature = "cronograma"),
         versao: env!("CARGO_PKG_VERSION"),
@@ -78,7 +82,7 @@ pub fn carregar(estado: State<'_, Estado>) -> R<Dados> {
         ativo: db.carregar_ativo().map_err(erro("Erro ao recuperar o cronômetro"))?,
         semanas_estudos: logica::materias_por_semana(&sessoes),
         sessoes,
-        revisoes: db.listar_revisoes(false).map_err(erro("Erro ao ler revisões"))?,
+        revisoes,
         cronograma: db.listar_cronograma().map_err(erro("Erro ao ler o cronograma"))?,
         contadores: db.listar_contadores().map_err(erro("Erro ao ler os contadores"))?,
         aprofundamentos: db.listar_aprofundamentos().map_err(erro("Erro ao ler os aprofundamentos"))?,
@@ -88,6 +92,7 @@ pub fn carregar(estado: State<'_, Estado>) -> R<Dados> {
         pasta_backups: db.pasta_backups().display().to_string(),
         backups_mantidos: db::BACKUPS_MANTIDOS,
         iniciar_com_windows: crate::inicializacao::ativo(),
+        avisos_revisao: !matches!(db.get_estado(crate::notificacoes::CHAVE_LIGADO), Ok(Some(ref v)) if v == "desligado"),
         aviso: db.tirar_aviso(),
     })
 }
@@ -97,7 +102,7 @@ pub fn carregar(estado: State<'_, Estado>) -> R<Dados> {
 pub fn definir_preferencia(estado: State<'_, Estado>, chave: String, valor: String) -> R<()> {
     let permitido = matches!(
         (chave.as_str(), valor.as_str()),
-        ("tema", "escuro" | "claro") | ("aprofundamento", "ativo" | "inativo")
+        ("tema", "escuro" | "claro") | ("aprofundamento", "ativo" | "inativo") | ("avisos_revisao", "ligado" | "desligado")
     );
     if !permitido {
         return Err("Preferência desconhecida.".into());

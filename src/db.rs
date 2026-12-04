@@ -603,3 +603,26 @@ mod testes {
         assert!(backups_para_apagar(&nomes[..5], 10).is_empty());
     }
 }
+
+#[cfg(test)]
+mod testes_copia {
+    use super::*;
+
+    /// A troca de pasta copia o banco com VACUUM INTO; confere que a cópia abre com os dados.
+    #[test]
+    fn vacuum_into_copia_o_banco() {
+        let pasta = std::env::temp_dir().join(format!("estudos-teste-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&pasta);
+        let origem = conectar(&pasta.join("a")).unwrap();
+        origem.execute("INSERT INTO contadores (nome, data) VALUES ('Prova', '2027-01-10')", []).unwrap();
+        let destino = pasta.join("b's").join(ARQUIVO_BANCO);
+        std::fs::create_dir_all(destino.parent().unwrap()).unwrap();
+        let caminho = destino.to_string_lossy().replace('\'', "''");
+        origem.execute_batch(&format!("VACUUM INTO '{caminho}'")).unwrap();
+        let copia = conectar(destino.parent().unwrap()).unwrap();
+        let n: i64 = copia.query_row("SELECT COUNT(*) FROM contadores", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+        drop((origem, copia));
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+}

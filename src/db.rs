@@ -338,10 +338,12 @@ impl Db {
         Ok(proxima)
     }
 
-    /// Define manualmente o dia da próxima revisão.
-    pub fn alterar_data_revisao(&self, id: i64, data: NaiveDate) -> rusqlite::Result<()> {
-        self.conn
-            .execute("UPDATE revisoes SET data_revisao = ?1 WHERE id = ?2", params![txt_d(data), id])?;
+    /// Altera manualmente o título e o dia da próxima revisão.
+    pub fn atualizar_revisao(&self, id: i64, titulo: &str, data: NaiveDate) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE revisoes SET materia = ?1, data_revisao = ?2 WHERE id = ?3",
+            params![titulo, txt_d(data), id],
+        )?;
         Ok(())
     }
 

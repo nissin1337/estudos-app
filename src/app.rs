@@ -1105,8 +1105,11 @@ impl EstudosApp {
             let hoje = Local::now().date_naive();
             let mut salvar = None;
             let mut cancelar = false;
-            dialogo("Alterar data da revisão").show(ctx, |ui| {
-                ui.label(RichText::new(&alt.materia).strong().size(16.0));
+            dialogo("Editar revisão").show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Título:");
+                    ui.add(egui::TextEdit::singleline(&mut alt.materia).desired_width(360.0));
+                });
                 ui.add_space(6.0);
                 let atual = NaiveDate::parse_from_str(alt.data.trim(), "%d/%m/%Y").ok();
                 ui.horizontal(|ui| {
@@ -1154,8 +1157,10 @@ impl EstudosApp {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.button("Salvar").clicked() {
+                        let titulo = alt.materia.trim().to_string();
                         match NaiveDate::parse_from_str(alt.data.trim(), "%d/%m/%Y") {
-                            Ok(d) => salvar = Some((alt.id, alt.materia.clone(), d)),
+                            _ if titulo.is_empty() => alt.erro = Some("Informe o título.".into()),
+                            Ok(d) => salvar = Some((alt.id, titulo, d)),
                             Err(_) => alt.erro = Some("Data inválida. Use dd/mm/aaaa.".into()),
                         }
                     }
@@ -1166,12 +1171,12 @@ impl EstudosApp {
                 self.alterar_data = None;
             } else if let Some((id, materia, data)) = salvar {
                 self.alterar_data = None;
-                match self.db.alterar_data_revisao(id, data) {
+                match self.db.atualizar_revisao(id, &materia, data) {
                     Ok(()) => {
-                        self.info(format!("Revisão de \"{materia}\" marcada para {} ({}).", fmt_data(data), dia_semana(data)));
+                        self.info(format!("Revisão \"{materia}\" marcada para {} ({}).", fmt_data(data), dia_semana(data)));
                         self.recarregar();
                     }
-                    Err(e) => self.erro(format!("Erro ao alterar a data: {e}")),
+                    Err(e) => self.erro(format!("Erro ao salvar a revisão: {e}")),
                 }
             }
         }
@@ -1377,7 +1382,7 @@ fn item_revisao(ui: &mut egui::Ui, r: &Revisao, cor: Color32, hoje: NaiveDate) -
                     if ui.button("Dominada").on_hover_text("Arquiva a matéria e encerra as revisões").clicked() {
                         acao = Some(AcaoRevisao::Dominada(r.id));
                     }
-                    if ui.button("Alterar data").on_hover_text("Escolher o dia desta revisão").clicked() {
+                    if ui.button("Editar").on_hover_text("Alterar o título ou o dia desta revisão").clicked() {
                         acao = Some(AcaoRevisao::AlterarData(r.id));
                     }
                     let revisei = egui::Button::new(RichText::new("Revisei").strong().color(Color32::WHITE)).fill(VERDE);

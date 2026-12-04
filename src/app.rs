@@ -167,8 +167,47 @@ fn fracao(feitos: usize, total: usize) -> f32 {
     }
 }
 
+/// Texto em minúsculas e sem acentos, para a pesquisa ignorar "á", "ç" etc.
+fn normalizar(texto: &str) -> String {
+    texto
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            outro => outro,
+        })
+        .collect()
+}
+
+/// O item combina com a pesquisa se todas as palavras aparecem na matéria ou no assunto.
+fn combina(item: &ItemCronograma, busca: &str) -> bool {
+    let alvo = normalizar(&format!("{} {}", item.materia, item.assunto));
+    normalizar(busca).split_whitespace().all(|palavra| alvo.contains(palavra))
+}
+
+/// Campo de pesquisa com botão de limpar.
+fn campo_pesquisa(ui: &mut egui::Ui, busca: &mut String) {
+    ui.horizontal(|ui| {
+        ui.label("Pesquisar:");
+        ui.add(
+            egui::TextEdit::singleline(busca)
+                .hint_text("matéria ou assunto (ex.: funções, física 2)")
+                .desired_width(320.0),
+        );
+        if !busca.is_empty() && ui.button("Limpar").clicked() {
+            busca.clear();
+        }
+    });
+}
+
 /// Lista o cronograma agrupado por semana, com uma caixa de marcação por conteúdo.
 /// `data_de` escolhe qual marcação é exibida (cronograma ou aprofundamento).
+/// Com `busca` preenchida, mostra só os conteúdos que combinam, de todas as semanas.
 /// Retorna as alterações feitas pelo usuário: (id, marcado).
 fn lista_por_semana(
     ui: &mut egui::Ui,
@@ -177,11 +216,23 @@ fn lista_por_semana(
     data_de: fn(&ItemCronograma) -> Option<NaiveDate>,
     ocultar_feitos: bool,
     mostrar_status_cronograma: bool,
+    busca: &str,
 ) -> Vec<(i64, bool)> {
     let mut mudancas = Vec::new();
+    let pesquisando = !busca.trim().is_empty();
     let mut semanas: std::collections::BTreeMap<i64, Vec<&ItemCronograma>> = Default::default();
     for item in itens {
-        semanas.entry(item.semana).or_default().push(item);
+        if !pesquisando || combina(item, busca) {
+            semanas.entry(item.semana).or_default().push(item);
+        }
+    }
+    if pesquisando {
+        let total: usize = semanas.values().map(Vec::len).sum();
+        if total == 0 {
+            ui.label("Nenhum conteúdo encontrado.");
+            return mudancas;
+        }
+        ui.label(RichText::new(format!("{total} conteúdo(s) encontrado(s) em {} semana(s).", semanas.len())).weak());
     }
     // Abre automaticamente a primeira semana que ainda tem conteúdo pendente.
     let semana_atual = semanas
@@ -198,11 +249,13 @@ fn lista_por_semana(
                 .size(17.0)
                 .strong()
                 .color(cor);
+            // Durante a pesquisa, todas as semanas com resultado ficam abertas.
             egui::CollapsingHeader::new(titulo)
                 .id_salt((chave, *semana))
                 .default_open(Some(*semana) == semana_atual)
+                .open(pesquisando.then_some(true))
                 .show(ui, |ui| {
-                    if ocultar_feitos && completa {
+                    if ocultar_feitos && completa && !pesquisando {
                         ui.label(RichText::new("Semana concluída.").color(VERDE));
                     }
                     for item in lista {
@@ -294,6 +347,8 @@ pub struct EstudosApp {
     aprofundamento_ativo: bool,
     ocultar_concluidos: bool,
     ocultar_aprofundados: bool,
+    busca_cronograma: String,
+    busca_aprofundamento: String,
     // Diálogos abertos
     /// Item do cronograma recém-concluído: pergunta se quer agendar revisão.
     perguntar_revisao: Option<i64>,
@@ -322,6 +377,8 @@ impl EstudosApp {
             aprofundamento_ativo,
             ocultar_concluidos: false,
             ocultar_aprofundados: false,
+            busca_cronograma: String::new(),
+            busca_aprofundamento: String::new(),
             perguntar_revisao: None,
             ativo: None,
             db,
@@ -863,9 +920,18 @@ impl EstudosApp {
         });
         ui.add(egui::ProgressBar::new(fracao(feitos, total)).show_percentage());
         ui.add_space(6.0);
+        campo_pesquisa(ui, &mut self.busca_cronograma);
+        ui.add_space(4.0);
 
-        let mudancas =
-            lista_por_semana(ui, &self.cronograma, "cronograma", |i| i.concluido_em, self.ocultar_concluidos, false);
+        let mudancas = lista_por_semana(
+            ui,
+            &self.cronograma,
+            "cronograma",
+            |i| i.concluido_em,
+            self.ocultar_concluidos,
+            false,
+            &self.busca_cronograma,
+        );
         for (id, marcado) in mudancas {
             match self.db.marcar_cronograma(id, marcado.then_some(hoje)) {
                 Ok(()) => {
@@ -919,6 +985,8 @@ impl EstudosApp {
         });
         ui.add(egui::ProgressBar::new(fracao(feitos, total)).show_percentage());
         ui.add_space(6.0);
+        campo_pesquisa(ui, &mut self.busca_aprofundamento);
+        ui.add_space(4.0);
 
         let mudancas = lista_por_semana(
             ui,
@@ -927,6 +995,7 @@ impl EstudosApp {
             |i| i.aprofundado_em,
             self.ocultar_aprofundados,
             true,
+            &self.busca_aprofundamento,
         );
         for (id, marcado) in mudancas {
             if let Err(e) = self.db.marcar_aprofundamento(id, marcado.then_some(hoje)) {
@@ -1417,5 +1486,30 @@ impl eframe::App for EstudosApp {
         // Caso contrário, redesenha de vez em quando para virar o dia corretamente.
         let rodando = self.ativo.as_ref().is_some_and(|a| a.fim.is_none());
         ctx.request_repaint_after(StdDuration::from_secs(if rodando { 1 } else { 30 }));
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn item(materia: &str, assunto: &str) -> ItemCronograma {
+        ItemCronograma {
+            id: 1,
+            semana: 1,
+            materia: materia.into(),
+            assunto: assunto.into(),
+            concluido_em: None,
+            aprofundado_em: None,
+        }
+    }
+
+    #[test]
+    fn pesquisa_ignora_acentos_e_maiusculas() {
+        let i = item("Matemática 1", "Módulo 04 – Função Afim");
+        assert!(combina(&i, "funcao"));
+        assert!(combina(&i, "MATEMATICA afim"));
+        assert!(combina(&i, "  "));
+        assert!(!combina(&i, "física"));
     }
 }

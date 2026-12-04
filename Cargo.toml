@@ -1,0 +1,31 @@
+[package]
+name = "estudos-app"
+version = "1.0.0"
+edition = "2021"
+description = "Controle de estudos com revisão espaçada"
+
+[[bin]]
+name = "EstudosApp"
+path = "src/main.rs"
+
+[dependencies]
+# Interface gráfica
+eframe = "0.29"
+# Datas e horários (com suporte a serde para o backup em JSON)
+chrono = { version = "0.4", features = ["serde"] }
+# SQLite embutido no executável (sem DLL externa)
+rusqlite = { version = "0.32", features = ["bundled"] }
+# Pasta de dados do usuário (%APPDATA%)
+directories = "5"
+# Backup em JSON
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Diálogos nativos de arquivo e de mensagem
+rfd = "0.15"
+
+# Perfil de release otimizado: executável menor e mais rápido
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
+codegen-units = 1

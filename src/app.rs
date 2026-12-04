@@ -1,0 +1,1207 @@
+//! Interface gráfica (eframe/egui).
+
+use std::time::Duration as StdDuration;
+
+use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
+use eframe::egui::{self, Color32, RichText};
+
+use crate::db::Db;
+use crate::models::{Backup, Dificuldade, EstudoAtivo, ItemCronograma, Revisao, Sessao};
+use crate::revisao::dia_semana;
+
+const VERDE: Color32 = Color32::from_rgb(46, 160, 67);
+const AMARELO: Color32 = Color32::from_rgb(222, 176, 28);
+const VERMELHO: Color32 = Color32::from_rgb(212, 56, 56);
+const AZUL: Color32 = Color32::from_rgb(58, 136, 230);
+
+fn cor_dificuldade(d: Dificuldade) -> Color32 {
+    match d {
+        Dificuldade::Facil => VERDE,
+        Dificuldade::Medio => AMARELO,
+        Dificuldade::Dificil => VERMELHO,
+    }
+}
+
+// ---------- formatação ----------
+
+/// Hora local atual, sem frações de segundo.
+fn agora() -> NaiveDateTime {
+    let n = Local::now().naive_local();
+    n.with_nanosecond(0).unwrap_or(n)
+}
+
+fn fmt_data(d: NaiveDate) -> String {
+    d.format("%d/%m/%Y").to_string()
+}
+
+/// Duração legível: "1h 05min", "12min 30s", "45s".
+fn fmt_duracao(seg: i64) -> String {
+    let seg = seg.max(0);
+    let (h, m, s) = (seg / 3600, (seg % 3600) / 60, seg % 60);
+    if h > 0 {
+        format!("{h}h {m:02}min")
+    } else if m > 0 {
+        format!("{m}min {s:02}s")
+    } else {
+        format!("{s}s")
+    }
+}
+
+/// Formato do cronômetro: HH:MM:SS.
+fn fmt_cronometro(seg: i64) -> String {
+    let seg = seg.max(0);
+    format!("{:02}:{:02}:{:02}", seg / 3600, (seg % 3600) / 60, seg % 60)
+}
+
+fn aplicar_tema(ctx: &egui::Context, escuro: bool) {
+    ctx.set_visuals(if escuro { egui::Visuals::dark() } else { egui::Visuals::light() });
+}
+
+/// Três botões coloridos de dificuldade. Retorna a escolhida, se houver clique.
+fn botoes_dificuldade(ui: &mut egui::Ui) -> Option<Dificuldade> {
+    let mut escolha = None;
+    ui.horizontal(|ui| {
+        for d in Dificuldade::TODAS {
+            let texto = RichText::new(d.nome()).size(18.0).strong().color(Color32::BLACK);
+            let botao = egui::Button::new(texto).fill(cor_dificuldade(d)).min_size(egui::vec2(120.0, 42.0));
+            if ui.add(botao).clicked() {
+                escolha = Some(d);
+            }
+        }
+    });
+    escolha
+}
+
+/// Janela centralizada usada como diálogo.
+fn dialogo(titulo: &str) -> egui::Window<'_> {
+    egui::Window::new(titulo)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+}
+
+// ---------- estado da interface ----------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Aba {
+    Estudo,
+    Revisoes,
+    Historico,
+    Cronograma,
+    Aprofundamento,
+}
+
+fn fracao(feitos: usize, total: usize) -> f32 {
+    if total == 0 {
+        0.0
+    } else {
+        feitos as f32 / total as f32
+    }
+}
+
+/// Lista o cronograma agrupado por semana, com uma caixa de marcação por conteúdo.
+/// `data_de` escolhe qual marcação é exibida (cronograma ou aprofundamento).
+/// Retorna as alterações feitas pelo usuário: (id, marcado).
+fn lista_por_semana(
+    ui: &mut egui::Ui,
+    itens: &[ItemCronograma],
+    chave: &str,
+    data_de: fn(&ItemCronograma) -> Option<NaiveDate>,
+    ocultar_feitos: bool,
+    mostrar_status_cronograma: bool,
+) -> Vec<(i64, bool)> {
+    let mut mudancas = Vec::new();
+    let mut semanas: std::collections::BTreeMap<i64, Vec<&ItemCronograma>> = Default::default();
+    for item in itens {
+        semanas.entry(item.semana).or_default().push(item);
+    }
+    // Abre automaticamente a primeira semana que ainda tem conteúdo pendente.
+    let semana_atual = semanas
+        .iter()
+        .find(|(_, v)| v.iter().any(|i| data_de(i).is_none()))
+        .map(|(s, _)| *s);
+
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        for (semana, lista) in &semanas {
+            let feitos = lista.iter().filter(|i| data_de(i).is_some()).count();
+            let completa = feitos == lista.len();
+            let cor = if completa { VERDE } else { ui.visuals().strong_text_color() };
+            let titulo = RichText::new(format!("Semana {semana}   ({feitos}/{})", lista.len()))
+                .size(17.0)
+                .strong()
+                .color(cor);
+            egui::CollapsingHeader::new(titulo)
+                .id_salt((chave, *semana))
+                .default_open(Some(*semana) == semana_atual)
+                .show(ui, |ui| {
+                    if ocultar_feitos && completa {
+                        ui.label(RichText::new("Semana concluída.").color(VERDE));
+                    }
+                    for item in lista {
+                        let feito = data_de(item);
+                        if ocultar_feitos && feito.is_some() {
+                            continue;
+                        }
+                        ui.horizontal(|ui| {
+                            let mut marcado = feito.is_some();
+                            if ui.checkbox(&mut marcado, "").changed() {
+                                mudancas.push((item.id, marcado));
+                            }
+                            ui.label(RichText::new(&item.materia).strong());
+                            ui.label(&item.assunto);
+                            if let Some(d) = feito {
+                                ui.label(RichText::new(format!("concluído em {}", fmt_data(d))).color(VERDE));
+                            }
+                            if mostrar_status_cronograma && item.concluido_em.is_none() {
+                                ui.label(RichText::new("(ainda não concluído no cronograma)").weak());
+                            }
+                        });
+                    }
+                });
+        }
+    });
+    mudancas
+}
+
+/// Formulário de edição de uma sessão.
+struct Edicao {
+    id: i64,
+    materia: String,
+    data: String,
+    hora: String,
+    minutos: u32,
+    minutos_originais: u32,
+    duracao_original: i64,
+    dificuldade: Dificuldade,
+    erro: Option<String>,
+}
+
+/// Formulário para escolher manualmente o dia de uma revisão.
+struct AlteracaoData {
+    id: i64,
+    materia: String,
+    data: String,
+    erro: Option<String>,
+}
+
+enum AcaoRevisao {
+    Revisei(i64),
+    Dominada(i64),
+    AlterarData(i64),
+}
+
+pub struct EstudosApp {
+    db: Db,
+    aba: Aba,
+    tema_escuro: bool,
+    materia_input: String,
+    /// Estudo em andamento (cronômetro).
+    ativo: Option<EstudoAtivo>,
+    /// Cache dos dados do banco, recarregado após cada alteração.
+    sessoes: Vec<Sessao>,
+    revisoes: Vec<Revisao>,
+    cronograma: Vec<ItemCronograma>,
+    /// Aba de aprofundamento ativada pelo usuário.
+    aprofundamento_ativo: bool,
+    ocultar_concluidos: bool,
+    ocultar_aprofundados: bool,
+    // Diálogos abertos
+    /// Item do cronograma recém-concluído: pergunta se quer agendar revisão.
+    perguntar_revisao: Option<i64>,
+    revisao_pendente: Option<i64>,
+    alterar_data: Option<AlteracaoData>,
+    edicao: Option<Edicao>,
+    excluir: Option<i64>,
+    importar_pendente: Option<Backup>,
+    confirmar_descarte: bool,
+    filtro: String,
+    /// Mensagem na barra de status: (texto, é erro?).
+    status: Option<(String, bool)>,
+}
+
+impl EstudosApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, db: Db) -> Self {
+        // Tema escuro por padrão; a escolha do usuário fica salva no banco.
+        let tema_escuro = !matches!(db.get_estado("tema"), Ok(Some(ref t)) if t == "claro");
+        aplicar_tema(&cc.egui_ctx, tema_escuro);
+        let aprofundamento_ativo = matches!(db.get_estado("aprofundamento"), Ok(Some(ref v)) if v == "ativo");
+
+        let mut app = Self {
+            cronograma: Vec::new(),
+            aprofundamento_ativo,
+            ocultar_concluidos: false,
+            ocultar_aprofundados: false,
+            perguntar_revisao: None,
+            ativo: None,
+            db,
+            aba: Aba::Estudo,
+            tema_escuro,
+            materia_input: String::new(),
+            sessoes: Vec::new(),
+            revisoes: Vec::new(),
+            revisao_pendente: None,
+            alterar_data: None,
+            edicao: None,
+            excluir: None,
+            importar_pendente: None,
+            confirmar_descarte: false,
+            filtro: String::new(),
+            status: None,
+        };
+
+        // Retoma o cronômetro se o app foi fechado durante um estudo.
+        match app.db.carregar_ativo() {
+            Ok(ativo) => app.ativo = ativo,
+            Err(e) => app.erro(format!("Erro ao recuperar o cronômetro: {e}")),
+        }
+        if let Some(a) = &app.ativo {
+            app.materia_input = a.materia.clone();
+            app.status = Some((format!("Estudo de \"{}\" retomado.", a.materia), false));
+        }
+        app.recarregar();
+        app
+    }
+
+    fn erro(&mut self, msg: String) {
+        self.status = Some((msg, true));
+    }
+
+    fn info(&mut self, msg: String) {
+        self.status = Some((msg, false));
+    }
+
+    fn recarregar(&mut self) {
+        match self.db.listar_sessoes() {
+            Ok(s) => self.sessoes = s,
+            Err(e) => self.erro(format!("Erro ao ler sessões: {e}")),
+        }
+        match self.db.listar_revisoes(false) {
+            Ok(r) => self.revisoes = r,
+            Err(e) => self.erro(format!("Erro ao ler revisões: {e}")),
+        }
+        match self.db.listar_cronograma() {
+            Ok(c) => self.cronograma = c,
+            Err(e) => self.erro(format!("Erro ao ler o cronograma: {e}")),
+        }
+    }
+
+    fn algum_dialogo_aberto(&self) -> bool {
+        self.ativo.as_ref().is_some_and(|a| a.fim.is_some())
+            || self.revisao_pendente.is_some()
+            || self.perguntar_revisao.is_some()
+            || self.alterar_data.is_some()
+            || self.edicao.is_some()
+            || self.excluir.is_some()
+            || self.importar_pendente.is_some()
+            || self.confirmar_descarte
+    }
+
+    // ---------- ações do cronômetro ----------
+
+    fn iniciar(&mut self) {
+        let materia = self.materia_input.trim().to_string();
+        if materia.is_empty() {
+            return;
+        }
+        let ativo = EstudoAtivo { materia, inicio: agora(), fim: None };
+        match self.db.salvar_ativo(&ativo) {
+            Ok(()) => {
+                self.ativo = Some(ativo);
+                self.status = None;
+            }
+            Err(e) => self.erro(format!("Erro ao iniciar: {e}")),
+        }
+    }
+
+    fn finalizar(&mut self) {
+        let Some(mut ativo) = self.ativo.clone() else { return };
+        ativo.fim = Some(agora());
+        // Grava o término já agora; a dificuldade vem em seguida no diálogo.
+        if let Err(e) = self.db.salvar_ativo(&ativo) {
+            self.erro(format!("Erro ao finalizar: {e}"));
+        }
+        self.ativo = Some(ativo);
+    }
+
+    fn continuar_estudando(&mut self) {
+        let Some(mut ativo) = self.ativo.clone() else { return };
+        ativo.fim = None;
+        if let Err(e) = self.db.salvar_ativo(&ativo) {
+            self.erro(format!("Erro ao retomar: {e}"));
+        }
+        self.ativo = Some(ativo);
+    }
+
+    fn salvar_estudo(&mut self, dificuldade: Dificuldade) {
+        let Some(ativo) = self.ativo.clone() else { return };
+        let fim = ativo.fim.unwrap_or_else(agora);
+        match self.db.registrar_estudo(&ativo.materia, ativo.inicio, fim, dificuldade) {
+            Ok(data) => {
+                self.ativo = None;
+                self.materia_input.clear();
+                self.info(format!(
+                    "Sessão de \"{}\" salva ({}). Revisão agendada para {} ({}).",
+                    ativo.materia,
+                    fmt_duracao((fim - ativo.inicio).num_seconds()),
+                    fmt_data(data),
+                    dia_semana(data)
+                ));
+                self.recarregar();
+            }
+            Err(e) => self.erro(format!("Erro ao salvar a sessão: {e}")),
+        }
+    }
+
+    fn descartar_estudo(&mut self) {
+        match self.db.limpar_ativo() {
+            Ok(()) => {
+                self.ativo = None;
+                self.info("Estudo descartado.".into());
+            }
+            Err(e) => self.erro(format!("Erro ao descartar: {e}")),
+        }
+    }
+
+    // ---------- backup ----------
+
+    fn exportar(&mut self) {
+        let nome = format!("backup-estudos-{}.json", Local::now().format("%Y-%m-%d"));
+        let Some(caminho) = rfd::FileDialog::new()
+            .set_title("Exportar backup")
+            .add_filter("JSON", &["json"])
+            .set_file_name(nome)
+            .save_file()
+        else {
+            return;
+        };
+        let resultado = self
+            .db
+            .exportar()
+            .map_err(|e| e.to_string())
+            .and_then(|b| serde_json::to_string_pretty(&b).map_err(|e| e.to_string()))
+            .and_then(|json| std::fs::write(&caminho, json).map_err(|e| e.to_string()));
+        match resultado {
+            Ok(()) => self.info(format!("Backup exportado para {}", caminho.display())),
+            Err(e) => self.erro(format!("Erro ao exportar: {e}")),
+        }
+    }
+
+    fn escolher_backup(&mut self) {
+        let Some(caminho) = rfd::FileDialog::new()
+            .set_title("Importar backup")
+            .add_filter("JSON", &["json"])
+            .pick_file()
+        else {
+            return;
+        };
+        let resultado = std::fs::read_to_string(&caminho)
+            .map_err(|e| e.to_string())
+            .and_then(|txt| serde_json::from_str::<Backup>(&txt).map_err(|e| format!("arquivo inválido: {e}")));
+        match resultado {
+            // Só importa depois da confirmação no diálogo.
+            Ok(b) => self.importar_pendente = Some(b),
+            Err(e) => self.erro(format!("Erro ao importar: {e}")),
+        }
+    }
+
+    /// Carrega um cronograma de um arquivo .txt (`semana|matéria|assunto`).
+    fn importar_cronograma(&mut self) {
+        let Some(caminho) = rfd::FileDialog::new()
+            .set_title("Importar cronograma")
+            .add_filter("Texto", &["txt"])
+            .pick_file()
+        else {
+            return;
+        };
+        let itens = match std::fs::read_to_string(&caminho) {
+            Ok(texto) => crate::cronograma::interpretar(&texto),
+            Err(e) => {
+                self.erro(format!("Erro ao ler o arquivo: {e}"));
+                return;
+            }
+        };
+        if itens.is_empty() {
+            self.erro("Nenhum conteúdo válido encontrado. Use o formato semana|matéria|assunto.".into());
+            return;
+        }
+        match self.db.substituir_cronograma(&itens) {
+            Ok(()) => {
+                self.info(format!("Cronograma importado: {} conteúdos.", itens.len()));
+                self.recarregar();
+            }
+            Err(e) => self.erro(format!("Erro ao importar o cronograma: {e}")),
+        }
+    }
+
+    // ---------- painéis ----------
+
+    fn painel_topo(&mut self, ctx: &egui::Context, hoje: NaiveDate) {
+        egui::TopBottomPanel::top("topo").show(ctx, |ui| {
+            ui.add_enabled_ui(!self.algum_dialogo_aberto(), |ui| {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.heading(RichText::new("Controle de Estudos").strong());
+                    ui.separator();
+
+                    // Resumo de revisões, sempre visível.
+                    let atrasadas = self.revisoes.iter().filter(|r| r.data_revisao < hoje).count();
+                    let para_hoje = self.revisoes.iter().filter(|r| r.data_revisao == hoje).count();
+                    ui.label(RichText::new(format!("Para hoje: {para_hoje}")).size(16.0).strong().color(AZUL));
+                    let cor_atraso = if atrasadas > 0 { VERMELHO } else { ui.visuals().text_color() };
+                    ui.label(RichText::new(format!("Atrasadas: {atrasadas}")).size(16.0).strong().color(cor_atraso));
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let texto_tema = if self.tema_escuro { "Tema claro" } else { "Tema escuro" };
+                        if ui.button(texto_tema).clicked() {
+                            self.tema_escuro = !self.tema_escuro;
+                            aplicar_tema(ui.ctx(), self.tema_escuro);
+                            let valor = if self.tema_escuro { "escuro" } else { "claro" };
+                            if let Err(e) = self.db.set_estado("tema", valor) {
+                                self.erro(format!("Erro ao salvar o tema: {e}"));
+                            }
+                        }
+                        if ui.button("Importar backup").clicked() {
+                            self.escolher_backup();
+                        }
+                        if ui.button("Exportar backup").clicked() {
+                            self.exportar();
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let revs = self.revisoes.iter().filter(|r| r.data_revisao <= hoje).count();
+                    ui.selectable_value(&mut self.aba, Aba::Estudo, RichText::new("Estudo").size(16.0));
+                    let rotulo = if revs > 0 { format!("Revisões ({revs})") } else { "Revisões".to_string() };
+                    ui.selectable_value(&mut self.aba, Aba::Revisoes, RichText::new(rotulo).size(16.0));
+                    ui.selectable_value(&mut self.aba, Aba::Historico, RichText::new("Histórico").size(16.0));
+                    ui.selectable_value(&mut self.aba, Aba::Cronograma, RichText::new("Cronograma").size(16.0));
+                    ui.selectable_value(&mut self.aba, Aba::Aprofundamento, RichText::new("Aprofundamento").size(16.0));
+                });
+                ui.add_space(4.0);
+            });
+        });
+
+        // Barra de status (mensagens de sucesso/erro).
+        if self.status.is_some() {
+            egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some((msg, erro)) = &self.status {
+                        let cor = if *erro { VERMELHO } else { ui.visuals().text_color() };
+                        ui.label(RichText::new(msg).color(cor));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Fechar").clicked() {
+                            self.status = None;
+                        }
+                    });
+                });
+            });
+        }
+    }
+
+    /// Aba 1: registro de estudo com cronômetro.
+    fn aba_estudo(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(12.0);
+        ui.heading("Matéria do dia");
+        ui.add_space(8.0);
+
+        match self.ativo.clone() {
+            None => {
+                ui.label("Matéria / assunto:");
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.materia_input)
+                        .hint_text("Ex.: Matemática – Funções")
+                        .desired_width(420.0)
+                        .font(egui::TextStyle::Heading),
+                );
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ui.add_space(10.0);
+                let pode = !self.materia_input.trim().is_empty();
+                let botao = egui::Button::new(RichText::new("Iniciar").size(18.0).strong().color(Color32::WHITE))
+                    .fill(AZUL)
+                    .min_size(egui::vec2(160.0, 44.0));
+                if (ui.add_enabled(pode, botao).clicked() || (enter && pode)) && !self.algum_dialogo_aberto() {
+                    self.iniciar();
+                }
+            }
+            Some(ativo) => {
+                ui.label(RichText::new(&ativo.materia).size(22.0).strong());
+                ui.label(format!(
+                    "Início: {} às {}",
+                    fmt_data(ativo.inicio.date()),
+                    ativo.inicio.format("%H:%M:%S")
+                ));
+                let fim = ativo.fim.unwrap_or_else(agora);
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(fmt_cronometro((fim - ativo.inicio).num_seconds()))
+                        .size(64.0)
+                        .monospace()
+                        .strong(),
+                );
+                ui.add_space(10.0);
+                if ativo.fim.is_none() {
+                    ui.horizontal(|ui| {
+                        let botao =
+                            egui::Button::new(RichText::new("Finalizar").size(18.0).strong().color(Color32::WHITE))
+                                .fill(VERMELHO)
+                                .min_size(egui::vec2(160.0, 44.0));
+                        if ui.add(botao).clicked() {
+                            self.finalizar();
+                        }
+                        ui.add_space(12.0);
+                        if ui.button("Descartar").clicked() {
+                            self.confirmar_descarte = true;
+                        }
+                    });
+                } else {
+                    ui.label("Escolha a dificuldade para salvar a sessão.");
+                }
+            }
+        }
+    }
+
+    /// Aba 2: revisões agrupadas em Atrasadas / Para hoje / Próximas.
+    fn aba_revisoes(&mut self, ui: &mut egui::Ui, hoje: NaiveDate) {
+        let mut atrasadas = Vec::new();
+        let mut de_hoje = Vec::new();
+        let mut proximas = Vec::new();
+        for r in &self.revisoes {
+            match r.data_revisao.cmp(&hoje) {
+                std::cmp::Ordering::Less => atrasadas.push(r.clone()),
+                std::cmp::Ordering::Equal => de_hoje.push(r.clone()),
+                std::cmp::Ordering::Greater => proximas.push(r.clone()),
+            }
+        }
+        // A lista já vem ordenada por data do banco; garante de novo.
+        for lista in [&mut atrasadas, &mut de_hoje, &mut proximas] {
+            lista.sort_by(|a, b| a.data_revisao.cmp(&b.data_revisao).then(a.materia.cmp(&b.materia)));
+        }
+
+        let mut acao = None;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.add_space(8.0);
+            if self.revisoes.is_empty() {
+                ui.label("Nenhuma revisão pendente. Registre um estudo na aba \"Estudo\".");
+            }
+            for (titulo, cor, lista) in [
+                ("Atrasadas", VERMELHO, &atrasadas),
+                ("Para hoje", AZUL, &de_hoje),
+                ("Próximas", ui.visuals().text_color(), &proximas),
+            ] {
+                if lista.is_empty() {
+                    continue;
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new(format!("{titulo} ({})", lista.len())).size(20.0).strong().color(cor));
+                ui.add_space(4.0);
+                for r in lista {
+                    if let Some(a) = item_revisao(ui, r, cor, hoje) {
+                        acao = Some(a);
+                    }
+                }
+            }
+        });
+
+        match acao {
+            Some(AcaoRevisao::Revisei(id)) => self.revisao_pendente = Some(id),
+            Some(AcaoRevisao::AlterarData(id)) => {
+                if let Some(r) = self.revisoes.iter().find(|r| r.id == id) {
+                    self.alterar_data = Some(AlteracaoData {
+                        id,
+                        materia: r.materia.clone(),
+                        data: fmt_data(r.data_revisao),
+                        erro: None,
+                    });
+                }
+            }
+            Some(AcaoRevisao::Dominada(id)) => match self.db.marcar_dominada(id) {
+                Ok(()) => {
+                    self.info("Matéria marcada como dominada e arquivada.".into());
+                    self.recarregar();
+                }
+                Err(e) => self.erro(format!("Erro ao arquivar: {e}")),
+            },
+            None => {}
+        }
+    }
+
+    /// Aba 3: histórico de sessões com totais e filtro.
+    fn aba_historico(&mut self, ui: &mut egui::Ui, hoje: NaiveDate) {
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label("Filtrar por matéria:");
+            ui.add(egui::TextEdit::singleline(&mut self.filtro).hint_text("digite parte do nome").desired_width(260.0));
+            if !self.filtro.is_empty() && ui.button("Limpar").clicked() {
+                self.filtro.clear();
+            }
+        });
+
+        let filtro = self.filtro.trim().to_lowercase();
+        let filtradas: Vec<&Sessao> = self
+            .sessoes
+            .iter()
+            .filter(|s| filtro.is_empty() || s.materia.to_lowercase().contains(&filtro))
+            .collect();
+
+        // Totais do dia, da semana (seg–dom) e do mês.
+        let semana = hoje.iso_week();
+        let (mut dia, mut sem, mut mes) = (0i64, 0i64, 0i64);
+        for s in &filtradas {
+            let d = s.inicio.date();
+            if d == hoje {
+                dia += s.duracao_seg;
+            }
+            if d.iso_week() == semana {
+                sem += s.duracao_seg;
+            }
+            if d.year() == hoje.year() && d.month() == hoje.month() {
+                mes += s.duracao_seg;
+            }
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            for (rotulo, total) in [("Hoje", dia), ("Semana", sem), ("Mês", mes)] {
+                egui::Frame::group(ui.style()).inner_margin(8.0).show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        ui.label(rotulo);
+                        ui.label(RichText::new(fmt_duracao(total)).size(20.0).strong());
+                    });
+                });
+            }
+        });
+        ui.add_space(8.0);
+
+        if filtradas.is_empty() {
+            ui.label("Nenhuma sessão encontrada.");
+            return;
+        }
+
+        let mut editar = None;
+        let mut excluir = None;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            egui::Grid::new("tabela_historico")
+                .striped(true)
+                .num_columns(6)
+                .spacing([18.0, 6.0])
+                .show(ui, |ui| {
+                    for cab in ["Data", "Horário", "Matéria", "Duração", "Dificuldade", ""] {
+                        ui.label(RichText::new(cab).strong());
+                    }
+                    ui.end_row();
+                    for s in &filtradas {
+                        ui.label(fmt_data(s.inicio.date()));
+                        ui.label(format!("{} – {}", s.inicio.format("%H:%M"), s.fim.format("%H:%M")));
+                        ui.label(&s.materia);
+                        ui.label(fmt_duracao(s.duracao_seg));
+                        ui.label(RichText::new(s.dificuldade.nome()).strong().color(cor_dificuldade(s.dificuldade)));
+                        ui.horizontal(|ui| {
+                            if ui.small_button("Editar").clicked() {
+                                editar = Some((*s).clone());
+                            }
+                            if ui.small_button("Excluir").clicked() {
+                                excluir = Some(s.id);
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+        });
+
+        if let Some(s) = editar {
+            let minutos = ((s.duracao_seg + 30) / 60).max(1) as u32;
+            self.edicao = Some(Edicao {
+                id: s.id,
+                materia: s.materia,
+                data: s.inicio.format("%d/%m/%Y").to_string(),
+                hora: s.inicio.format("%H:%M").to_string(),
+                minutos,
+                minutos_originais: minutos,
+                duracao_original: s.duracao_seg,
+                dificuldade: s.dificuldade,
+                erro: None,
+            });
+        }
+        if excluir.is_some() {
+            self.excluir = excluir;
+        }
+    }
+
+    /// Aba 4: cronograma da plataforma, com marcação de conteúdos concluídos.
+    fn aba_cronograma(&mut self, ui: &mut egui::Ui, hoje: NaiveDate) {
+        if self.cronograma.is_empty() {
+            ui.add_space(8.0);
+            ui.heading("Cronograma");
+            ui.add_space(6.0);
+            ui.label("Nenhum cronograma carregado.");
+            ui.label("Importe um arquivo .txt com uma linha por conteúdo, no formato:");
+            ui.label(RichText::new("semana|matéria|assunto").monospace().strong());
+            ui.label(RichText::new("Ex.: 1|Matemática 1|Módulo 01 – Conjuntos").monospace());
+            ui.label("Linhas que começam com # e itens com \"Revisão\" são ignorados.");
+            ui.add_space(10.0);
+            if ui.button("Importar cronograma (.txt)").clicked() {
+                self.importar_cronograma();
+            }
+            return;
+        }
+        let total = self.cronograma.len();
+        let feitos = self.cronograma.iter().filter(|c| c.concluido_em.is_some()).count();
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.heading("Cronograma");
+            ui.label(RichText::new(format!("{feitos} de {total} conteúdos concluídos")).strong());
+            ui.checkbox(&mut self.ocultar_concluidos, "Ocultar concluídos");
+        });
+        ui.add(egui::ProgressBar::new(fracao(feitos, total)).show_percentage());
+        ui.add_space(6.0);
+
+        let mudancas =
+            lista_por_semana(ui, &self.cronograma, "cronograma", |i| i.concluido_em, self.ocultar_concluidos, false);
+        for (id, marcado) in mudancas {
+            match self.db.marcar_cronograma(id, marcado.then_some(hoje)) {
+                Ok(()) => {
+                    // Ao concluir, pergunta se quer agendar uma revisão.
+                    if marcado {
+                        self.perguntar_revisao = Some(id);
+                    }
+                }
+                Err(e) => self.erro(format!("Erro ao atualizar o cronograma: {e}")),
+            }
+            self.recarregar();
+        }
+    }
+
+    /// Aba 5: aprofundamento, que segue as semanas do cronograma depois de ativado.
+    fn aba_aprofundamento(&mut self, ui: &mut egui::Ui, hoje: NaiveDate) {
+        ui.add_space(8.0);
+        if !self.aprofundamento_ativo {
+            ui.heading("Aprofundamento");
+            ui.add_space(6.0);
+            ui.label("O aprofundamento acompanha o seu cronograma semana a semana.");
+            ui.label("Depois de ativado, os conteúdos aparecem aqui agrupados pelas semanas do cronograma,");
+            ui.label("para você marcar o que já aprofundou.");
+            ui.add_space(10.0);
+            let botao = egui::Button::new(RichText::new("Ativar aprofundamento").size(18.0).strong().color(Color32::WHITE))
+                .fill(AZUL)
+                .min_size(egui::vec2(220.0, 44.0));
+            if ui.add(botao).clicked() {
+                match self.db.set_estado("aprofundamento", "ativo") {
+                    Ok(()) => self.aprofundamento_ativo = true,
+                    Err(e) => self.erro(format!("Erro ao ativar: {e}")),
+                }
+            }
+            return;
+        }
+
+        let total = self.cronograma.len();
+        let feitos = self.cronograma.iter().filter(|c| c.aprofundado_em.is_some()).count();
+        ui.horizontal(|ui| {
+            ui.heading("Aprofundamento");
+            ui.label(RichText::new(format!("{feitos} de {total} conteúdos aprofundados")).strong());
+            ui.checkbox(&mut self.ocultar_aprofundados, "Ocultar aprofundados");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Desativar").on_hover_text("Esconde a lista; suas marcações ficam salvas").clicked() {
+                    match self.db.set_estado("aprofundamento", "inativo") {
+                        Ok(()) => self.aprofundamento_ativo = false,
+                        Err(e) => self.erro(format!("Erro ao desativar: {e}")),
+                    }
+                }
+            });
+        });
+        ui.add(egui::ProgressBar::new(fracao(feitos, total)).show_percentage());
+        ui.add_space(6.0);
+
+        let mudancas = lista_por_semana(
+            ui,
+            &self.cronograma,
+            "aprofundamento",
+            |i| i.aprofundado_em,
+            self.ocultar_aprofundados,
+            true,
+        );
+        for (id, marcado) in mudancas {
+            if let Err(e) = self.db.marcar_aprofundamento(id, marcado.then_some(hoje)) {
+                self.erro(format!("Erro ao atualizar o aprofundamento: {e}"));
+            }
+            self.recarregar();
+        }
+    }
+
+    // ---------- diálogos ----------
+
+    fn dialogos(&mut self, ctx: &egui::Context) {
+        // Conteúdo do cronograma concluído: pergunta se quer revisar.
+        if let Some(id) = self.perguntar_revisao {
+            let titulo = self.cronograma.iter().find(|c| c.id == id).map(|c| c.titulo()).unwrap_or_default();
+            dialogo("Quer revisar este conteúdo?").show(ctx, |ui| {
+                ui.label(RichText::new(&titulo).strong().size(16.0));
+                ui.add_space(4.0);
+                ui.label("Conteúdo concluído! Para agendar a revisão, escolha a dificuldade:");
+                ui.add_space(8.0);
+                if let Some(d) = botoes_dificuldade(ui) {
+                    let hoje = Local::now().date_naive();
+                    match self.db.criar_revisao_avulsa(&titulo, hoje, d) {
+                        Ok(data) => {
+                            self.info(format!("Revisão de \"{titulo}\" agendada para {} ({}).", fmt_data(data), dia_semana(data)));
+                            self.recarregar();
+                        }
+                        Err(e) => self.erro(format!("Erro ao agendar a revisão: {e}")),
+                    }
+                    self.perguntar_revisao = None;
+                }
+                ui.add_space(6.0);
+                if ui.button("Não revisar").clicked() {
+                    self.perguntar_revisao = None;
+                }
+            });
+        }
+
+        // Dificuldade do estudo recém-finalizado.
+        if let Some(ativo) = self.ativo.clone() {
+            if let Some(fim) = ativo.fim {
+                dialogo("Como foi o estudo?").show(ctx, |ui| {
+                    ui.label(RichText::new(&ativo.materia).strong().size(16.0));
+                    ui.label(format!("Tempo estudado: {}", fmt_duracao((fim - ativo.inicio).num_seconds())));
+                    ui.add_space(8.0);
+                    if let Some(d) = botoes_dificuldade(ui) {
+                        self.salvar_estudo(d);
+                    }
+                    ui.add_space(6.0);
+                    if ui.button("Voltar a estudar").clicked() {
+                        self.continuar_estudando();
+                    }
+                });
+            }
+        }
+
+        // Dificuldade de uma revisão feita.
+        if let Some(id) = self.revisao_pendente {
+            let materia = self.revisoes.iter().find(|r| r.id == id).map(|r| r.materia.clone()).unwrap_or_default();
+            dialogo("Como foi a revisão?").show(ctx, |ui| {
+                ui.label(RichText::new(&materia).strong().size(16.0));
+                ui.add_space(8.0);
+                if let Some(d) = botoes_dificuldade(ui) {
+                    let hoje = Local::now().date_naive();
+                    match self.db.registrar_revisao(id, hoje, d) {
+                        Ok(data) => {
+                            self.info(format!("Próxima revisão de \"{materia}\": {} ({}).", fmt_data(data), dia_semana(data)));
+                            self.recarregar();
+                        }
+                        Err(e) => self.erro(format!("Erro ao registrar a revisão: {e}")),
+                    }
+                    self.revisao_pendente = None;
+                }
+                ui.add_space(6.0);
+                if ui.button("Cancelar").clicked() {
+                    self.revisao_pendente = None;
+                }
+            });
+        }
+
+        // Escolha manual do dia da revisão.
+        if let Some(alt) = self.alterar_data.as_mut() {
+            let hoje = Local::now().date_naive();
+            let mut salvar = None;
+            let mut cancelar = false;
+            dialogo("Alterar data da revisão").show(ctx, |ui| {
+                ui.label(RichText::new(&alt.materia).strong().size(16.0));
+                ui.add_space(6.0);
+                let atual = NaiveDate::parse_from_str(alt.data.trim(), "%d/%m/%Y").ok();
+                ui.horizontal(|ui| {
+                    ui.label("Revisar em (dd/mm/aaaa):");
+                    ui.add(egui::TextEdit::singleline(&mut alt.data).desired_width(110.0));
+                    if let Some(d) = atual {
+                        ui.label(RichText::new(dia_semana(d)).strong());
+                    }
+                });
+                // Atalhos para ajustar a data sem digitar.
+                ui.horizontal(|ui| {
+                    let base = atual.unwrap_or(hoje);
+                    let mut nova = None;
+                    if ui.button("-1 dia").clicked() {
+                        nova = Some(base - Duration::days(1));
+                    }
+                    if ui.button("+1 dia").clicked() {
+                        nova = Some(base + Duration::days(1));
+                    }
+                    if ui.button("+1 semana").clicked() {
+                        nova = Some(base + Duration::days(7));
+                    }
+                    if ui.button("Hoje").clicked() {
+                        nova = Some(hoje);
+                    }
+                    if ui.button("Amanhã").clicked() {
+                        nova = Some(hoje + Duration::days(1));
+                    }
+                    if let Some(d) = nova {
+                        alt.data = fmt_data(d);
+                        alt.erro = None;
+                    }
+                });
+                if let Some(erro) = &alt.erro {
+                    ui.label(RichText::new(erro).color(VERMELHO));
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Salvar").clicked() {
+                        match NaiveDate::parse_from_str(alt.data.trim(), "%d/%m/%Y") {
+                            Ok(d) => salvar = Some((alt.id, alt.materia.clone(), d)),
+                            Err(_) => alt.erro = Some("Data inválida. Use dd/mm/aaaa.".into()),
+                        }
+                    }
+                    cancelar = ui.button("Cancelar").clicked();
+                });
+            });
+            if cancelar {
+                self.alterar_data = None;
+            } else if let Some((id, materia, data)) = salvar {
+                self.alterar_data = None;
+                match self.db.alterar_data_revisao(id, data) {
+                    Ok(()) => {
+                        self.info(format!("Revisão de \"{materia}\" marcada para {} ({}).", fmt_data(data), dia_semana(data)));
+                        self.recarregar();
+                    }
+                    Err(e) => self.erro(format!("Erro ao alterar a data: {e}")),
+                }
+            }
+        }
+
+        // Confirmação de exclusão.
+        if let Some(id) = self.excluir {
+            let descricao = self
+                .sessoes
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| format!("\"{}\" de {}", s.materia, fmt_data(s.inicio.date())))
+                .unwrap_or_default();
+            dialogo("Excluir sessão").show(ctx, |ui| {
+                ui.label(format!("Excluir a sessão {descricao}?"));
+                ui.label("A revisão vinculada a ela também será removida. Esta ação não pode ser desfeita.");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let botao = egui::Button::new(RichText::new("Excluir").strong().color(Color32::WHITE)).fill(VERMELHO);
+                    if ui.add(botao).clicked() {
+                        match self.db.excluir_sessao(id) {
+                            Ok(()) => {
+                                self.info("Sessão excluída.".into());
+                                self.recarregar();
+                            }
+                            Err(e) => self.erro(format!("Erro ao excluir: {e}")),
+                        }
+                        self.excluir = None;
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        self.excluir = None;
+                    }
+                });
+            });
+        }
+
+        // Edição de sessão.
+        if self.edicao.is_some() {
+            let mut salvar = false;
+            let mut cancelar = false;
+            if let Some(ed) = self.edicao.as_mut() {
+                dialogo("Editar sessão").show(ctx, |ui| {
+                    egui::Grid::new("form_edicao").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+                        ui.label("Matéria:");
+                        ui.add(egui::TextEdit::singleline(&mut ed.materia).desired_width(260.0));
+                        ui.end_row();
+                        ui.label("Data (dd/mm/aaaa):");
+                        ui.add(egui::TextEdit::singleline(&mut ed.data).desired_width(120.0));
+                        ui.end_row();
+                        ui.label("Início (hh:mm):");
+                        ui.add(egui::TextEdit::singleline(&mut ed.hora).desired_width(80.0));
+                        ui.end_row();
+                        ui.label("Duração (min):");
+                        ui.add(egui::DragValue::new(&mut ed.minutos).range(1..=1440));
+                        ui.end_row();
+                        ui.label("Dificuldade:");
+                        ui.horizontal(|ui| {
+                            for d in Dificuldade::TODAS {
+                                let texto = RichText::new(d.nome()).color(cor_dificuldade(d)).strong();
+                                ui.selectable_value(&mut ed.dificuldade, d, texto);
+                            }
+                        });
+                        ui.end_row();
+                    });
+                    if let Some(erro) = &ed.erro {
+                        ui.label(RichText::new(erro).color(VERMELHO));
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        salvar = ui.button("Salvar").clicked();
+                        cancelar = ui.button("Cancelar").clicked();
+                    });
+                });
+            }
+            if cancelar {
+                self.edicao = None;
+            } else if salvar {
+                self.salvar_edicao();
+            }
+        }
+
+        // Confirmação de importação.
+        if let Some(b) = &self.importar_pendente {
+            let resumo = format!("{} sessões e {} revisões", b.sessoes.len(), b.revisoes.len());
+            let mut confirmar = false;
+            let mut cancelar = false;
+            dialogo("Importar backup").show(ctx, |ui| {
+                ui.label(format!("O backup contém {resumo}."));
+                ui.label(RichText::new("Todos os dados atuais serão substituídos.").color(VERMELHO).strong());
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    confirmar = ui.button("Importar").clicked();
+                    cancelar = ui.button("Cancelar").clicked();
+                });
+            });
+            if confirmar {
+                if let Some(b) = self.importar_pendente.take() {
+                    match self.db.importar(&b) {
+                        Ok(()) => {
+                            self.info(format!("Backup importado: {resumo}."));
+                            self.recarregar();
+                        }
+                        Err(e) => self.erro(format!("Erro ao importar (nada foi alterado): {e}")),
+                    }
+                }
+            } else if cancelar {
+                self.importar_pendente = None;
+            }
+        }
+
+        // Confirmação de descarte do cronômetro.
+        if self.confirmar_descarte {
+            dialogo("Descartar estudo").show(ctx, |ui| {
+                ui.label("Descartar o estudo em andamento? O tempo não será salvo.");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let botao = egui::Button::new(RichText::new("Descartar").strong().color(Color32::WHITE)).fill(VERMELHO);
+                    if ui.add(botao).clicked() {
+                        self.descartar_estudo();
+                        self.confirmar_descarte = false;
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        self.confirmar_descarte = false;
+                    }
+                });
+            });
+        }
+    }
+
+    /// Valida o formulário de edição e grava no banco.
+    fn salvar_edicao(&mut self) {
+        let Some(ed) = self.edicao.as_mut() else { return };
+        let materia = ed.materia.trim().to_string();
+        let data = NaiveDate::parse_from_str(ed.data.trim(), "%d/%m/%Y");
+        let hora = NaiveTime::parse_from_str(ed.hora.trim(), "%H:%M");
+        let (Ok(data), Ok(hora)) = (data, hora) else {
+            ed.erro = Some("Data ou hora inválida. Use dd/mm/aaaa e hh:mm.".into());
+            return;
+        };
+        if materia.is_empty() {
+            ed.erro = Some("Informe a matéria.".into());
+            return;
+        }
+        // Mantém os segundos originais se a duração não foi alterada.
+        let duracao_seg =
+            if ed.minutos == ed.minutos_originais { ed.duracao_original } else { i64::from(ed.minutos) * 60 };
+        let inicio = data.and_time(hora);
+        let sessao = Sessao {
+            id: ed.id,
+            materia,
+            inicio,
+            fim: inicio + Duration::seconds(duracao_seg),
+            duracao_seg,
+            dificuldade: ed.dificuldade,
+        };
+        match self.db.atualizar_sessao(&sessao) {
+            Ok(()) => {
+                self.edicao = None;
+                self.info("Sessão atualizada.".into());
+                self.recarregar();
+            }
+            Err(e) => {
+                if let Some(ed) = self.edicao.as_mut() {
+                    ed.erro = Some(format!("Erro ao salvar: {e}"));
+                }
+            }
+        }
+    }
+}
+
+/// Desenha um item da lista de revisões e retorna a ação clicada.
+fn item_revisao(ui: &mut egui::Ui, r: &Revisao, cor: Color32, hoje: NaiveDate) -> Option<AcaoRevisao> {
+    let mut acao = None;
+    egui::Frame::group(ui.style())
+        .stroke(egui::Stroke::new(1.5_f32, cor))
+        .rounding(6.0)
+        .inner_margin(10.0)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(&r.materia).size(17.0).strong());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(r.dificuldade.nome()).strong().color(cor_dificuldade(r.dificuldade)));
+                        ui.label("·");
+                        ui.label(format!("Estudado em {}", fmt_data(r.data_estudo)));
+                        // Revisões vindas do cronograma não têm tempo cronometrado.
+                        if r.tempo_seg > 0 {
+                            ui.label("·");
+                            ui.label(format!("Tempo: {}", fmt_duracao(r.tempo_seg)));
+                        }
+                    });
+                    let mut linha = format!("Revisão: {} ({})", fmt_data(r.data_revisao), dia_semana(r.data_revisao));
+                    let atraso = (hoje - r.data_revisao).num_days();
+                    if atraso > 0 {
+                        linha.push_str(&format!(" — {atraso} dia(s) de atraso"));
+                    }
+                    if r.revisoes_feitas > 0 {
+                        linha.push_str(&format!(" · {} revisão(ões) feita(s)", r.revisoes_feitas));
+                    }
+                    ui.label(RichText::new(linha).color(cor));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Dominada").on_hover_text("Arquiva a matéria e encerra as revisões").clicked() {
+                        acao = Some(AcaoRevisao::Dominada(r.id));
+                    }
+                    if ui.button("Alterar data").on_hover_text("Escolher o dia desta revisão").clicked() {
+                        acao = Some(AcaoRevisao::AlterarData(r.id));
+                    }
+                    let revisei = egui::Button::new(RichText::new("Revisei").strong().color(Color32::WHITE)).fill(VERDE);
+                    if ui.add(revisei).clicked() {
+                        acao = Some(AcaoRevisao::Revisei(r.id));
+                    }
+                });
+            });
+        });
+    ui.add_space(4.0);
+    acao
+}
+
+impl eframe::App for EstudosApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let hoje = Local::now().date_naive();
+        self.painel_topo(ctx, hoje);
+        self.dialogos(ctx);
+
+        let bloqueado = self.algum_dialogo_aberto();
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.add_enabled_ui(!bloqueado, |ui| match self.aba {
+                Aba::Estudo => self.aba_estudo(ui),
+                Aba::Revisoes => self.aba_revisoes(ui, hoje),
+                Aba::Historico => self.aba_historico(ui, hoje),
+                Aba::Cronograma => self.aba_cronograma(ui, hoje),
+                Aba::Aprofundamento => self.aba_aprofundamento(ui, hoje),
+            });
+        });
+
+        // Cronômetro rodando: redesenha a cada segundo.
+        // Caso contrário, redesenha de vez em quando para virar o dia corretamente.
+        let rodando = self.ativo.as_ref().is_some_and(|a| a.fim.is_none());
+        ctx.request_repaint_after(StdDuration::from_secs(if rodando { 1 } else { 30 }));
+    }
+}

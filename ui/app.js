@@ -412,7 +412,7 @@ function paginaEstudo(rev) {
     heroi = `<div class="heroi"><div class="cronometro">
       <div class="anel">
         <svg viewBox="0 0 230 230"><defs><linearGradient id="grad-anel" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stop-color="#7c5cff"/><stop offset=".5" stop-color="#4f8cff"/><stop offset="1" stop-color="#22c59a"/></linearGradient></defs>
+          <stop offset="0" style="stop-color:var(--anel-1)"/><stop offset="1" style="stop-color:var(--anel-2)"/></linearGradient></defs>
           <circle class="fundo-anel" cx="115" cy="115" r="${RAIO}"/>
           <circle class="frente-anel" id="anel" cx="115" cy="115" r="${RAIO}" stroke-dasharray="${CIRC}" stroke-dashoffset="${CIRC}"/>
         </svg>

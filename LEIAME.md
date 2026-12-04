@@ -1,6 +1,6 @@
 # Controle de Estudos
 
-Aplicativo desktop em Rust (eframe/egui + SQLite) com revisão espaçada.
+Aplicativo desktop com revisão espaçada: Rust + SQLite por trás e interface em HTML/CSS/JS (pasta `ui/`) numa janela [Tauri 2](https://tauri.app). Precisa do Microsoft Edge WebView2, que já vem no Windows 10/11 atualizado.
 
 ## Baixar pronto
 Na página de [Releases](https://github.com/nissin1337/estudos-app/releases), baixe

@@ -12,8 +12,6 @@ pub enum Dificuldade {
 }
 
 impl Dificuldade {
-    pub const TODAS: [Dificuldade; 3] = [Dificuldade::Facil, Dificuldade::Medio, Dificuldade::Dificil];
-
     /// Código gravado no banco.
     pub fn codigo(self) -> &'static str {
         match self {
@@ -29,15 +27,6 @@ impl Dificuldade {
             "medio" => Some(Dificuldade::Medio),
             "dificil" => Some(Dificuldade::Dificil),
             _ => None,
-        }
-    }
-
-    /// Nome exibido na interface.
-    pub fn nome(self) -> &'static str {
-        match self {
-            Dificuldade::Facil => "Fácil",
-            Dificuldade::Medio => "Médio",
-            Dificuldade::Dificil => "Difícil",
         }
     }
 }
@@ -71,7 +60,7 @@ pub struct Revisao {
 
 /// Estudo em andamento. Fica salvo no banco para o cronômetro
 /// sobreviver ao fechamento do aplicativo.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct EstudoAtivo {
     pub materia: String,
     pub inicio: NaiveDateTime,
@@ -90,13 +79,6 @@ pub struct ItemCronograma {
     pub concluido_em: Option<NaiveDate>,
     /// Dia em que o aprofundamento deste conteúdo foi concluído.
     pub aprofundado_em: Option<NaiveDate>,
-}
-
-impl ItemCronograma {
-    /// Nome usado nas revisões: "Matéria – Assunto".
-    pub fn titulo(&self) -> String {
-        format!("{} – {}", self.materia, self.assunto)
-    }
 }
 
 /// Contagem regressiva até uma data escolhida (ex.: dia da prova).

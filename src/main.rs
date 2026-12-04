@@ -1,17 +1,18 @@
 // Não abre a janela de console junto com o aplicativo no Windows.
 #![windows_subsystem = "windows"]
 
-mod app;
+mod comandos;
 mod cronograma;
 mod db;
 mod inicializacao;
+mod logica;
 mod models;
 mod revisao;
 
-use eframe::egui;
+use tauri::{Manager, RunEvent};
 
-fn main() -> eframe::Result {
-    // Abre (ou cria) o banco em %APPDATA%\EstudosApp\estudos.db.
+fn main() {
+    // Abre (ou cria) o banco na pasta de dados configurada.
     let db = match db::Db::abrir() {
         Ok(db) => db,
         Err(e) => {
@@ -21,21 +22,72 @@ fn main() -> eframe::Result {
                 .set_title("Controle de Estudos")
                 .set_description(format!("Não foi possível abrir o banco de dados:\n{e}"))
                 .show();
-            return Ok(());
+            return;
+        }
+    };
+    if inicializacao::ativo() {
+        // Se o .exe mudou de lugar, atualiza o caminho registrado.
+        inicializacao::corrigir_caminho();
+    }
+
+    let app = tauri::Builder::default()
+        .manage(comandos::Estado::new(db))
+        // A janela nasce escondida e aparece quando a interface termina de carregar
+        // (evita o "piscar" branco).
+        .on_page_load(|webview, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                let _ = webview.window().show();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            comandos::carregar,
+            comandos::definir_preferencia,
+            comandos::iniciar_estudo,
+            comandos::pausar_estudo,
+            comandos::salvar_estudo,
+            comandos::descartar_estudo,
+            comandos::registrar_revisao,
+            comandos::marcar_dominada,
+            comandos::editar_revisao,
+            comandos::editar_sessao,
+            comandos::excluir_sessao,
+            comandos::marcar_cronograma,
+            comandos::agendar_revisao,
+            comandos::marcar_aprofundamento,
+            comandos::marcar_aprofundamento_materia,
+            comandos::importar_cronograma,
+            comandos::salvar_contador,
+            comandos::excluir_contador,
+            comandos::exportar_backup,
+            comandos::escolher_backup,
+            comandos::confirmar_importacao,
+            comandos::backup_agora,
+            comandos::trocar_pasta,
+            comandos::abrir_pasta,
+            comandos::definir_inicializacao,
+        ])
+        .build(tauri::generate_context!());
+
+    let app = match app {
+        Ok(app) => app,
+        Err(e) => {
+            let _ = rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("Controle de Estudos")
+                .set_description(format!(
+                    "Não foi possível abrir a janela:\n{e}\n\nO app precisa do Microsoft Edge WebView2 (já vem no Windows 10/11 atualizado)."
+                ))
+                .show();
+            return;
         }
     };
 
-    let opcoes = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Controle de Estudos")
-            .with_inner_size([1040.0, 720.0])
-            .with_min_inner_size([820.0, 560.0]),
-        ..Default::default()
-    };
-
-    eframe::run_native(
-        "Controle de Estudos",
-        opcoes,
-        Box::new(move |cc| Ok(Box::new(app::EstudosApp::new(cc, db)))),
-    )
+    app.run(|app, evento| {
+        // Ao fechar o app, grava o backup automático na pasta dos dados.
+        if let RunEvent::Exit = evento {
+            let estado = app.state::<comandos::Estado>();
+            let db = estado.db.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = db.backup_automatico();
+        }
+    });
 }

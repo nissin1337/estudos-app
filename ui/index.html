@@ -1,0 +1,51 @@
+﻿<!DOCTYPE html>
+<html lang="pt-BR" data-theme="escuro">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Controle de Estudos</title>
+  <link rel="stylesheet" href="estilo.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="lateral">
+      <div class="marca">
+        <img src="icone.png" alt="">
+        <div>
+          <strong>Controle</strong>
+          <span>de Estudos</span>
+        </div>
+      </div>
+
+      <nav id="menu"></nav>
+
+      <div id="contagem-lateral"></div>
+
+      <div class="rodape-lateral">
+        <button class="item-menu discreto" data-acao="contadores"><i data-icone="bandeira"></i><span>Contador de dias</span></button>
+        <button class="item-menu discreto" data-acao="backup"><i data-icone="nuvem"></i><span>Backup</span></button>
+        <button class="item-menu discreto" data-acao="config"><i data-icone="engrenagem"></i><span>Configurações</span></button>
+        <button class="item-menu discreto" data-acao="tema"><i data-icone="lua"></i><span id="texto-tema">Tema claro</span></button>
+      </div>
+    </aside>
+
+    <main class="conteudo">
+      <header class="topo">
+        <div>
+          <h1 id="titulo-pagina">Estudo</h1>
+          <p id="data-hoje" class="suave"></p>
+        </div>
+        <div id="resumo" class="resumo"></div>
+      </header>
+      <section id="pagina" class="pagina"></section>
+    </main>
+  </div>
+
+  <div id="modal-fundo" class="modal-fundo" hidden>
+    <div id="modal" class="modal" role="dialog" aria-modal="true"></div>
+  </div>
+  <div id="avisos" class="avisos"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

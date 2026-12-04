@@ -3,3 +3,4 @@
 *.db
 # Cronograma pessoal (conteúdo de curso pago): fica só na máquina local.
 /src/cronograma.txt
+/gen

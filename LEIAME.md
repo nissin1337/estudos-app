@@ -6,9 +6,24 @@ Aplicativo desktop com revisão espaçada: Rust + SQLite por trás e interface e
 Na página de [Releases](https://github.com/nissin1337/estudos-app/releases), baixe
 `ControleDeEstudos.exe`. É um arquivo único, não precisa instalar.
 
-Abas: Estudo (cronômetro), Revisões, Histórico e Aprofundamento. O Aprofundamento
+Abas: Estudo (cronômetro), Revisões, Histórico, Aprofundamento e Quadros. O Aprofundamento
 lista, por semana, as matérias que você já estudou no app e deixa marcar o que já foi
-aprofundado. Em Configurações dá para escolher a pasta dos dados (ex.: uma pasta
+aprofundado.
+
+**Quadros** é um quadro branco infinito, um para cada matéria/assunto, com busca na lista:
+- arraste o PDF da matéria para a lista (cria um quadro com ele) ou para dentro de um quadro
+  e escreva por cima; as páginas são convertidas pelo leitor de PDF do próprio Windows;
+- caneta com pressão (mesa digitalizadora), marca-texto, borracha (parte do traço ou traço
+  inteiro; a ponta de borracha da caneta também apaga) e caneta laser;
+- desenhe uma forma à mão e **segure a caneta parada no fim**: ela vira círculo, elipse,
+  quadrado, retângulo, losango, triângulo, trapézio, paralelogramo, pentágono, hexágono,
+  estrela, linha ou seta perfeitos;
+- biblioteca de formas planas e sólidos (cubo, cilindro, cone, pirâmide, esfera, prisma),
+  texto, notas adesivas, conectores, cenas (vistas salvas), fundo pontilhado/quadriculado/pautado
+  e exportação em PNG;
+- atalhos: V selecionar, P caneta, H marca-texto, E borracha, L laser, S formas, T texto,
+  N nota, C conector, M ou Espaço mover a tela, I inserir PDF/imagem, Ctrl+Z/Y, Delete
+  (aperte `?` dentro do quadro para ver todos). Em Configurações dá para escolher a pasta dos dados (ex.: uma pasta
 sincronizada na nuvem), ligar "Iniciar junto com o Windows" e ver os backups automáticos.
 
 ## Requisitos para compilar
@@ -38,6 +53,9 @@ cargo test --no-default-features
 ## Dados
 - Versão pública: `%APPDATA%\ControleDeEstudos\estudos.db`
 - Versão com cronograma: `%APPDATA%\EstudosApp\estudos.db`
+
+Os arquivos dos quadros (páginas dos PDFs e imagens) ficam na subpasta `Quadros` da pasta dos
+dados e vão junto quando você troca a pasta nas Configurações.
 
 As duas versões usam pastas e entradas de inicialização diferentes, então podem
 conviver no mesmo computador.

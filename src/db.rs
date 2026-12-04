@@ -56,6 +56,15 @@ const ESQUEMA: &str = "
         nome TEXT NOT NULL,
         data TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS quadros (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        nome       TEXT NOT NULL,
+        criado     TEXT NOT NULL,
+        atualizado TEXT NOT NULL,
+        dados      TEXT NOT NULL DEFAULT '',
+        miniatura  TEXT NOT NULL DEFAULT '',
+        texto      TEXT NOT NULL DEFAULT ''
+    );
 ";
 
 const COLS_CRONOGRAMA: &str = "id, semana, materia, assunto, concluido_em, aprofundado_em";
@@ -69,6 +78,8 @@ const ARQUIVO_BANCO: &str = "estudos.db";
 /// Nome da pasta em %APPDATA%. A versão pública usa outra pasta, para nunca
 /// misturar com os dados da versão com cronograma no mesmo PC.
 const NOME_PASTA_APP: &str = if cfg!(feature = "cronograma") { "EstudosApp" } else { "ControleDeEstudos" };
+/// Pasta (dentro da pasta dos dados) com os arquivos de cada quadro.
+const PASTA_QUADROS: &str = "Quadros";
 /// Quantos backups automáticos manter na pasta Backups.
 pub const BACKUPS_MANTIDOS: usize = 10;
 
@@ -150,6 +161,32 @@ fn item_cronograma_de_linha(row: &Row) -> rusqlite::Result<ItemCronograma> {
     })
 }
 
+/// Apaga a pasta (tentando algumas vezes se um arquivo estiver em uso). `true` = não existe mais.
+fn apagar_pasta(pasta: &Path) -> bool {
+    for tentativa in 0..5 {
+        if !pasta.exists() || std::fs::remove_dir_all(pasta).is_ok() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150 * (tentativa + 1)));
+    }
+    !pasta.exists()
+}
+
+/// Copia uma pasta inteira (com subpastas).
+fn copiar_pasta(origem: &Path, destino: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(destino)?;
+    for entrada in std::fs::read_dir(origem)? {
+        let entrada = entrada?;
+        let alvo = destino.join(entrada.file_name());
+        if entrada.file_type()?.is_dir() {
+            copiar_pasta(&entrada.path(), &alvo)?;
+        } else {
+            std::fs::copy(entrada.path(), alvo)?;
+        }
+    }
+    Ok(())
+}
+
 // ---------- configuração (pasta dos dados) ----------
 
 /// Configuração gravada em `%APPDATA%\EstudosApp\config.json` (fora do banco,
@@ -228,6 +265,7 @@ impl Db {
         let conn = conectar(&pasta)?;
         let mut db = Db { conn, pasta, aviso };
         db.semear_cronograma().map_err(|e| e.to_string())?;
+        db.limpar_quadros_excluidos();
         Ok(db)
     }
 
@@ -257,6 +295,12 @@ impl Db {
             self.conn
                 .execute_batch(&format!("VACUUM INTO '{caminho}'"))
                 .map_err(|e| format!("Erro ao copiar o banco: {e}"))?;
+            // Os arquivos dos quadros (páginas de PDF, imagens) vão junto.
+            let quadros = self.pasta_quadros();
+            let destino_quadros = nova.join(PASTA_QUADROS);
+            if quadros.is_dir() && !destino_quadros.exists() {
+                copiar_pasta(&quadros, &destino_quadros).map_err(|e| format!("Erro ao copiar os quadros: {e}"))?;
+            }
         }
         self.conn = conectar(&nova)?;
         self.pasta = nova;
@@ -635,6 +679,160 @@ impl Db {
     }
 }
 
+// ---------- quadros (aba Quadros) ----------
+
+/// Quadro na lista: sem o conteúdo, que só é lido ao abrir.
+#[derive(Serialize)]
+pub struct ResumoQuadro {
+    pub id: i64,
+    pub nome: String,
+    pub criado: String,
+    pub atualizado: String,
+    pub miniatura: String,
+    /// Textos escritos no quadro e nomes dos PDFs, para a busca.
+    pub texto: String,
+}
+
+#[derive(Serialize)]
+pub struct Quadro {
+    pub id: i64,
+    pub nome: String,
+    /// JSON com os elementos, gravado e lido pela interface.
+    pub dados: String,
+}
+
+impl Db {
+    pub fn pasta_quadros(&self) -> PathBuf {
+        self.pasta.join(PASTA_QUADROS)
+    }
+
+    /// Pasta com os arquivos (páginas de PDF, imagens) de um quadro.
+    pub fn pasta_quadro(&self, id: i64) -> PathBuf {
+        self.pasta_quadros().join(id.to_string())
+    }
+
+    pub fn listar_quadros(&self) -> rusqlite::Result<Vec<ResumoQuadro>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, nome, criado, atualizado, miniatura, texto FROM quadros ORDER BY atualizado DESC, id DESC",
+        )?;
+        let linhas = st.query_map([], |r| {
+            Ok(ResumoQuadro {
+                id: r.get(0)?,
+                nome: r.get(1)?,
+                criado: r.get(2)?,
+                atualizado: r.get(3)?,
+                miniatura: r.get(4)?,
+                texto: r.get(5)?,
+            })
+        })?;
+        linhas.collect()
+    }
+
+    pub fn criar_quadro(&self, nome: &str) -> rusqlite::Result<i64> {
+        let agora = txt_dh(Local::now().naive_local());
+        self.conn.execute(
+            "INSERT INTO quadros (nome, criado, atualizado) VALUES (?1, ?2, ?2)",
+            params![nome, agora],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn abrir_quadro(&self, id: i64) -> rusqlite::Result<Option<Quadro>> {
+        self.conn
+            .query_row("SELECT id, nome, dados FROM quadros WHERE id = ?1", [id], |r| {
+                Ok(Quadro { id: r.get(0)?, nome: r.get(1)?, dados: r.get(2)? })
+            })
+            .optional()
+    }
+
+    /// Grava o conteúdo. A miniatura vazia mantém a anterior; `editado` = false
+    /// (só mudou a posição da tela) não mexe na data de edição.
+    pub fn salvar_quadro(&self, id: i64, dados: &str, miniatura: &str, texto: &str, editado: bool) -> rusqlite::Result<()> {
+        let agora = txt_dh(Local::now().naive_local());
+        self.conn.execute(
+            "UPDATE quadros SET dados = ?2, texto = ?3,
+                    atualizado = CASE WHEN ?6 THEN ?4 ELSE atualizado END,
+                    miniatura = CASE WHEN ?5 = '' THEN miniatura ELSE ?5 END
+             WHERE id = ?1",
+            params![id, dados, texto, agora, miniatura, editado],
+        )?;
+        Ok(())
+    }
+
+    pub fn renomear_quadro(&self, id: i64, nome: &str) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE quadros SET nome = ?2 WHERE id = ?1", params![id, nome])?;
+        Ok(())
+    }
+
+    /// Cria uma cópia do quadro (com os arquivos) e devolve o id novo.
+    pub fn duplicar_quadro(&self, id: i64, nome: &str) -> Result<i64, String> {
+        let agora = txt_dh(Local::now().naive_local());
+        self.conn
+            .execute(
+                "INSERT INTO quadros (nome, criado, atualizado, dados, miniatura, texto)
+                 SELECT ?2, ?3, ?3, dados, miniatura, texto FROM quadros WHERE id = ?1",
+                params![id, nome, agora],
+            )
+            .map_err(|e| e.to_string())?;
+        let novo = self.conn.last_insert_rowid();
+        let origem = self.pasta_quadro(id);
+        if origem.is_dir() {
+            copiar_pasta(&origem, &self.pasta_quadro(novo)).map_err(|e| format!("Erro ao copiar os arquivos: {e}"))?;
+        }
+        Ok(novo)
+    }
+
+    /// Apaga o quadro e a pasta com os arquivos dele. Se o Windows ainda estiver
+    /// usando algum arquivo (antivírus, indexação), a pasta fica anotada e é
+    /// apagada na próxima vez que o app abrir.
+    pub fn excluir_quadro(&self, id: i64) -> Result<(), String> {
+        self.conn.execute("DELETE FROM quadros WHERE id = ?1", [id]).map_err(|e| e.to_string())?;
+        if !apagar_pasta(&self.pasta_quadro(id)) {
+            let mut pendentes = self.quadros_a_apagar();
+            pendentes.push(id);
+            let txt = pendentes.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+            self.conn
+                .execute("INSERT OR REPLACE INTO estado (chave, valor) VALUES ('quadros_apagar', ?1)", [txt])
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn quadros_a_apagar(&self) -> Vec<i64> {
+        self.conn
+            .query_row("SELECT valor FROM estado WHERE chave = 'quadros_apagar'", [], |r| r.get::<_, String>(0))
+            .optional()
+            .ok()
+            .flatten()
+            .map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Termina de apagar as pastas de quadros excluídos que ficaram presas.
+    pub fn limpar_quadros_excluidos(&self) {
+        let pendentes = self.quadros_a_apagar();
+        if pendentes.is_empty() {
+            return;
+        }
+        let restantes: Vec<i64> = pendentes
+            .into_iter()
+            .filter(|id| {
+                // Nunca apaga a pasta de um quadro que existe.
+                let existe = self
+                    .conn
+                    .query_row("SELECT 1 FROM quadros WHERE id = ?1", [id], |_| Ok(()))
+                    .optional()
+                    .ok()
+                    .flatten()
+                    .is_some();
+                !existe && !apagar_pasta(&self.pasta_quadro(*id))
+            })
+            .collect();
+        let txt = restantes.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+        let _ = self.conn.execute("INSERT OR REPLACE INTO estado (chave, valor) VALUES ('quadros_apagar', ?1)", [txt]);
+    }
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
@@ -670,6 +868,39 @@ mod testes_copia {
         let n: i64 = copia.query_row("SELECT COUNT(*) FROM contadores", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 1);
         drop((origem, copia));
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+}
+
+#[cfg(test)]
+mod testes_quadros {
+    use super::*;
+
+    #[test]
+    fn cria_salva_duplica_e_exclui_quadro() {
+        let pasta = std::env::temp_dir().join(format!("estudos-quadros-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&pasta);
+        let db = Db { conn: conectar(&pasta).unwrap(), pasta: pasta.clone(), aviso: None };
+        let id = db.criar_quadro("Física").unwrap();
+        db.salvar_quadro(id, "{\"elementos\":[]}", "data:image/png;base64,AA", "ondas", true).unwrap();
+        // Miniatura vazia mantém a anterior.
+        db.salvar_quadro(id, "{}", "", "ondas mru", false).unwrap();
+        let lista = db.listar_quadros().unwrap();
+        assert_eq!(lista.len(), 1);
+        assert_eq!(lista[0].miniatura, "data:image/png;base64,AA");
+        assert_eq!(lista[0].texto, "ondas mru");
+        assert_eq!(db.abrir_quadro(id).unwrap().unwrap().dados, "{}");
+
+        std::fs::create_dir_all(db.pasta_quadro(id)).unwrap();
+        std::fs::write(db.pasta_quadro(id).join("a.png"), b"x").unwrap();
+        let copia = db.duplicar_quadro(id, "Física (cópia)").unwrap();
+        assert!(db.pasta_quadro(copia).join("a.png").is_file());
+
+        db.excluir_quadro(id).unwrap();
+        assert!(!db.pasta_quadro(id).exists());
+        assert!(db.abrir_quadro(id).unwrap().is_none());
+        assert_eq!(db.listar_quadros().unwrap().len(), 1);
+        drop(db);
         let _ = std::fs::remove_dir_all(&pasta);
     }
 }

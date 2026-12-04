@@ -49,6 +49,7 @@ const ICONES = {
   baixar: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
   subir: '<path d="M12 20V9M7 14l5-5 5 5M5 4h14"/>',
   ok: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
+  quadro: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21l4-4 4 4"/><path d="M7 13c1.5-3 3-4 4-2s2.5 1 3.5-1.5"/>',
 };
 
 function icone(nome) {
@@ -270,6 +271,7 @@ const ABAS = {
   historico: { nome: "Histórico", icone: "grafico" },
   cronograma: { nome: "Cronograma", icone: "calendario" },
   aprofundamento: { nome: "Aprofundamento", icone: "camadas" },
+  quadros: { nome: "Quadros", icone: "quadro" },
 };
 
 function revisoesDivididas() {
@@ -327,6 +329,14 @@ function desenhar() {
   $("#data-hoje").textContent = dataLonga.charAt(0).toUpperCase() + dataLonga.slice(1);
 
   const pagina = $("#pagina");
+  // A aba Quadros cuida da própria página (e não pode ser redesenhada com um quadro aberto).
+  if (ui.aba === "quadros") {
+    const novaAba = pagina.dataset.aba !== ui.aba;
+    pagina.dataset.aba = ui.aba;
+    Quadros.desenhar(pagina, novaAba);
+    if (D.ativo && D.ativo.fim && !ui.modalEstudoAberto) modalDificuldadeEstudo();
+    return;
+  }
   const rolagem = pagina.dataset.aba === ui.aba ? pagina.scrollTop : 0;
   const PAGINAS = { estudo: paginaEstudo, revisoes: paginaRevisoes, historico: paginaHistorico, cronograma: paginaCronograma, aprofundamento: paginaAprofundamento };
   const novaAba = pagina.dataset.aba !== ui.aba;
@@ -342,6 +352,7 @@ function desenhar() {
 }
 
 function irPara(aba) {
+  if (ui.aba === "quadros" && aba !== "quadros") Quadros.sair();
   ui.aba = aba;
   desenhar();
 }

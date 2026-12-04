@@ -7,6 +7,7 @@ mod db;
 mod inicializacao;
 mod logica;
 mod models;
+mod quadros;
 mod revisao;
 
 use tauri::{Manager, RunEvent};
@@ -34,6 +35,8 @@ fn main() {
         .manage(comandos::Estado::new(db))
         // A janela nasce escondida e aparece quando a interface termina de carregar
         // (evita o "piscar" branco).
+        // Arquivos dos quadros: http://quadro.localhost/<id>/<arquivo>
+        .register_uri_scheme_protocol("quadro", quadros::protocolo)
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
                 let _ = webview.window().show();
@@ -65,6 +68,17 @@ fn main() {
             comandos::trocar_pasta,
             comandos::abrir_pasta,
             comandos::definir_inicializacao,
+            quadros::listar_quadros,
+            quadros::criar_quadro,
+            quadros::abrir_quadro,
+            quadros::salvar_quadro,
+            quadros::renomear_quadro,
+            quadros::duplicar_quadro,
+            quadros::excluir_quadro,
+            quadros::importar_arquivos,
+            quadros::escolher_arquivos,
+            quadros::salvar_imagem,
+            quadros::exportar_png,
         ])
         .build(tauri::generate_context!());
 

@@ -23,7 +23,7 @@ impl Estado {
         Self { db: Mutex::new(db), backup_pendente: Mutex::new(None) }
     }
 
-    fn db(&self) -> MutexGuard<'_, Db> {
+    pub(crate) fn db(&self) -> MutexGuard<'_, Db> {
         // Um erro em outro comando não pode travar o app: recupera o banco mesmo assim.
         self.db.lock().unwrap_or_else(|e| e.into_inner())
     }

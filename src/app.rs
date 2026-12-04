@@ -350,6 +350,7 @@ pub struct EstudosApp {
     busca_cronograma: String,
     busca_aprofundamento: String,
     // Diálogos abertos
+    janela_config: bool,
     /// Item do cronograma recém-concluído: pergunta se quer agendar revisão.
     perguntar_revisao: Option<i64>,
     revisao_pendente: Option<i64>,
@@ -380,6 +381,7 @@ impl EstudosApp {
             busca_cronograma: String::new(),
             busca_aprofundamento: String::new(),
             perguntar_revisao: None,
+            janela_config: false,
             ativo: None,
             db,
             aba: Aba::Estudo,
@@ -407,7 +409,36 @@ impl EstudosApp {
             app.status = Some((format!("Estudo de \"{}\" retomado.", a.materia), false));
         }
         app.recarregar();
+        if let Some(aviso) = app.db.tirar_aviso() {
+            app.erro(aviso);
+        }
         app
+    }
+
+    /// Escolhe uma nova pasta para os dados (ex.: dentro do Proton Drive).
+    fn trocar_pasta(&mut self, ctx: &egui::Context, nova: std::path::PathBuf) {
+        if self.ativo.is_some() {
+            self.erro("Finalize ou descarte o estudo em andamento antes de trocar a pasta dos dados.".into());
+            return;
+        }
+        match self.db.trocar_pasta(nova) {
+            Ok(copiou) => {
+                // O banco pode ser outro (caso de quem acabou de formatar): relê tudo.
+                self.tema_escuro = !matches!(self.db.get_estado("tema"), Ok(Some(ref t)) if t == "claro");
+                aplicar_tema(ctx, self.tema_escuro);
+                self.aprofundamento_ativo =
+                    matches!(self.db.get_estado("aprofundamento"), Ok(Some(ref v)) if v == "ativo");
+                self.ativo = self.db.carregar_ativo().unwrap_or(None);
+                self.recarregar();
+                let pasta = self.db.pasta().display().to_string();
+                self.info(if copiou {
+                    format!("Seus dados foram copiados para {pasta}.")
+                } else {
+                    format!("Dados abertos de {pasta}.")
+                });
+            }
+            Err(e) => self.erro(format!("Erro ao trocar a pasta: {e}")),
+        }
     }
 
     fn erro(&mut self, msg: String) {
@@ -442,6 +473,7 @@ impl EstudosApp {
             || self.revisao_pendente.is_some()
             || self.perguntar_revisao.is_some()
             || self.janela_contadores.is_some()
+            || self.janela_config
             || self.alterar_data.is_some()
             || self.edicao.is_some()
             || self.excluir.is_some()
@@ -620,6 +652,9 @@ impl EstudosApp {
                             if let Err(e) = self.db.set_estado("tema", valor) {
                                 self.erro(format!("Erro ao salvar o tema: {e}"));
                             }
+                        }
+                        if ui.button("Configurações").clicked() {
+                            self.janela_config = true;
                         }
                         if ui.button("Contador de dias").clicked() {
                             self.janela_contadores = Some(JanelaContadores::novo(hoje));
@@ -1008,6 +1043,84 @@ impl EstudosApp {
     // ---------- diálogos ----------
 
     fn dialogos(&mut self, ctx: &egui::Context) {
+        // Configurações: pasta dos dados e backups.
+        if self.janela_config {
+            let mut nova_pasta = None;
+            let mut backup_agora = false;
+            let mut fechar = false;
+            let pasta = self.db.pasta().to_path_buf();
+            let padrao = crate::db::pasta_padrao().ok();
+            dialogo("Configurações").show(ctx, |ui| {
+                ui.set_max_width(560.0);
+                ui.label(RichText::new("Pasta dos dados").strong().size(16.0));
+                ui.label(RichText::new(pasta.display().to_string()).monospace());
+                if padrao.as_ref() == Some(&pasta) {
+                    ui.label(RichText::new("(pasta padrão do Windows — some se o PC for formatado)").weak());
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Escolher pasta…").clicked() {
+                        nova_pasta = rfd::FileDialog::new().set_title("Pasta dos dados").pick_folder();
+                    }
+                    if let Some(p) = &padrao {
+                        if *p != pasta && ui.button("Voltar à pasta padrão").clicked() {
+                            nova_pasta = Some(p.clone());
+                        }
+                    }
+                    if ui.button("Abrir no Explorer").clicked() {
+                        let _ = std::process::Command::new("explorer").arg(&pasta).spawn();
+                    }
+                });
+                ui.label(
+                    "Ao escolher uma pasta sem dados, o app copia os dados atuais para lá. \
+                     Se a pasta já tiver um estudos.db (ex.: depois de formatar), o app abre esses dados.",
+                );
+
+                ui.separator();
+                ui.label(RichText::new("Backup automático").strong().size(16.0));
+                ui.label(format!(
+                    "Ao fechar o app, um backup é salvo em {} (ficam os {} mais recentes).",
+                    self.db.pasta_backups().display(),
+                    crate::db::BACKUPS_MANTIDOS
+                ));
+                ui.horizontal(|ui| {
+                    backup_agora = ui.button("Fazer backup agora").clicked();
+                    if ui.button("Abrir pasta de backups").clicked() {
+                        let _ = std::fs::create_dir_all(self.db.pasta_backups());
+                        let _ = std::process::Command::new("explorer").arg(self.db.pasta_backups()).spawn();
+                    }
+                });
+
+                ui.separator();
+                ui.label(RichText::new("Usando o Proton Drive").strong().size(16.0).color(AMARELO));
+                ui.label("• Escolha como pasta dos dados uma pasta dentro do Proton Drive.");
+                ui.label(
+                    "• No Explorer, clique com o botão direito nessa pasta e marque \"Disponível offline\", \
+                     para o banco ficar sempre no PC.",
+                );
+                ui.label(
+                    "• Não abra o app em dois computadores ao mesmo tempo usando a mesma pasta: \
+                     um pode sobrescrever o que o outro gravou.",
+                );
+                ui.label(
+                    "• Depois de formatar: instale o Proton Drive, espere sincronizar e escolha a mesma pasta aqui.",
+                );
+                ui.add_space(8.0);
+                fechar = ui.button("Fechar").clicked();
+            });
+            if let Some(p) = nova_pasta {
+                self.trocar_pasta(ctx, p);
+            }
+            if backup_agora {
+                match self.db.backup_automatico() {
+                    Ok(arq) => self.info(format!("Backup salvo em {}", arq.display())),
+                    Err(e) => self.erro(format!("Erro no backup: {e}")),
+                }
+            }
+            if fechar {
+                self.janela_config = false;
+            }
+        }
+
         // Contadores de dias: lista + formulário com calendário.
         if let Some(janela) = self.janela_contadores.as_mut() {
             let hoje = Local::now().date_naive();
@@ -1466,6 +1579,11 @@ fn item_revisao(ui: &mut egui::Ui, r: &Revisao, cor: Color32, hoje: NaiveDate) -
 }
 
 impl eframe::App for EstudosApp {
+    /// Ao fechar o app, grava o backup automático na pasta dos dados.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let _ = self.db.backup_automatico();
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let hoje = Local::now().date_naive();
         self.painel_topo(ctx, hoje);

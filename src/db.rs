@@ -1,9 +1,10 @@
 //! Persistência em SQLite (rusqlite com a feature `bundled`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chrono::{Local, NaiveDate, NaiveDateTime};
 use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
 
 use crate::models::{Backup, Contador, Dificuldade, EstudoAtivo, ItemCronograma, Revisao, Sessao};
 use crate::revisao::calcular_revisao;
@@ -59,8 +60,15 @@ const COLS_REVISAO: &str =
     "id, sessao_id, materia, dificuldade, data_estudo, tempo_seg, data_revisao, revisoes_feitas, dominada";
 const LIMPAR_ATIVO: &str = "DELETE FROM estado WHERE chave IN ('ativo_materia', 'ativo_inicio', 'ativo_fim')";
 
+const ARQUIVO_BANCO: &str = "estudos.db";
+/// Quantos backups automáticos manter na pasta Backups.
+pub const BACKUPS_MANTIDOS: usize = 10;
+
 pub struct Db {
     conn: Connection,
+    /// Pasta onde está o `estudos.db` em uso.
+    pasta: PathBuf,
+    aviso: Option<String>,
 }
 
 // ---------- conversões de/para texto ----------
@@ -134,17 +142,145 @@ fn item_cronograma_de_linha(row: &Row) -> rusqlite::Result<ItemCronograma> {
     })
 }
 
+// ---------- configuração (pasta dos dados) ----------
+
+/// Configuração gravada em `%APPDATA%\EstudosApp\config.json` (fora do banco,
+/// porque diz onde o banco está).
+#[derive(Default, Serialize, Deserialize)]
+struct Config {
+    /// Pasta escolhida pelo usuário (ex.: dentro do Proton Drive). `None` = pasta padrão.
+    pasta_dados: Option<PathBuf>,
+}
+
+/// Pasta padrão: `%APPDATA%\EstudosApp`. Também guarda o `config.json`.
+pub fn pasta_padrao() -> Result<PathBuf, String> {
+    let base = directories::BaseDirs::new().ok_or("Pasta de dados do usuário não encontrada")?;
+    Ok(base.data_dir().join("EstudosApp"))
+}
+
+fn ler_config() -> Config {
+    pasta_padrao()
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p.join("config.json")).ok())
+        .and_then(|txt| serde_json::from_str(&txt).ok())
+        .unwrap_or_default()
+}
+
+fn gravar_config(config: &Config) -> Result<(), String> {
+    let pasta = pasta_padrao()?;
+    std::fs::create_dir_all(&pasta).map_err(|e| e.to_string())?;
+    let json = serde_json::to_string_pretty(config).map_err(|e| e.to_string())?;
+    std::fs::write(pasta.join("config.json"), json).map_err(|e| format!("Erro ao gravar config.json: {e}"))
+}
+
+/// Abre (ou cria) `estudos.db` dentro de `pasta` e garante as tabelas.
+fn conectar(pasta: &Path) -> Result<Connection, String> {
+    std::fs::create_dir_all(pasta).map_err(|e| format!("Erro ao criar {}: {e}", pasta.display()))?;
+    let conn = Connection::open(pasta.join(ARQUIVO_BANCO)).map_err(|e| e.to_string())?;
+    conn.execute_batch(ESQUEMA).map_err(|e| e.to_string())?;
+    Ok(conn)
+}
+
+/// Dos nomes de arquivo na pasta Backups, quais apagar para sobrar só `manter`.
+/// Considera apenas os backups automáticos (`backup-AAAA-MM-DD.json`).
+fn backups_para_apagar(nomes: &[String], manter: usize) -> Vec<String> {
+    let mut automaticos: Vec<&String> = nomes
+        .iter()
+        .filter(|n| {
+            n.strip_prefix("backup-")
+                .and_then(|r| r.strip_suffix(".json"))
+                .is_some_and(|d| NaiveDate::parse_from_str(d, FMT_DATA).is_ok())
+        })
+        .collect();
+    // A data no formato AAAA-MM-DD ordena em ordem cronológica.
+    automaticos.sort();
+    let excesso = automaticos.len().saturating_sub(manter);
+    automaticos[..excesso].iter().map(|n| n.to_string()).collect()
+}
+
 impl Db {
-    /// Abre o banco em `%APPDATA%\EstudosApp\estudos.db`, criando pasta e tabelas se preciso.
+    /// Abre o banco na pasta configurada (ou na padrão `%APPDATA%\EstudosApp`).
+    /// Se a pasta configurada não existir (ex.: Proton Drive ainda não sincronizou),
+    /// usa a padrão e deixa um aviso em `aviso`.
     pub fn abrir() -> Result<Db, String> {
-        let base = directories::BaseDirs::new().ok_or("Pasta de dados do usuário não encontrada")?;
-        let pasta: PathBuf = base.data_dir().join("EstudosApp");
-        std::fs::create_dir_all(&pasta).map_err(|e| format!("Erro ao criar {}: {e}", pasta.display()))?;
-        let conn = Connection::open(pasta.join("estudos.db")).map_err(|e| e.to_string())?;
-        conn.execute_batch(ESQUEMA).map_err(|e| e.to_string())?;
-        let mut db = Db { conn };
+        let padrao = pasta_padrao()?;
+        let mut aviso = None;
+        let pasta = match ler_config().pasta_dados {
+            Some(p) if p.is_dir() => p,
+            Some(p) => {
+                aviso = Some(format!(
+                    "A pasta dos dados ({}) não foi encontrada; usando a pasta padrão. \
+                     Verifique se o Proton Drive está sincronizado e reabra o app.",
+                    p.display()
+                ));
+                padrao
+            }
+            None => padrao,
+        };
+        let conn = conectar(&pasta)?;
+        let mut db = Db { conn, pasta, aviso };
         db.semear_cronograma().map_err(|e| e.to_string())?;
         Ok(db)
+    }
+
+    /// Pasta onde está o `estudos.db` em uso.
+    pub fn pasta(&self) -> &Path {
+        &self.pasta
+    }
+
+    /// Aviso gerado ao abrir (pasta configurada indisponível), entregue uma vez.
+    pub fn tirar_aviso(&mut self) -> Option<String> {
+        self.aviso.take()
+    }
+
+    /// Passa a usar `nova` como pasta dos dados.
+    /// Se lá ainda não há `estudos.db`, copia o banco atual para lá; se já há
+    /// (ex.: depois de formatar o PC), abre o que existe. Retorna `true` se copiou.
+    pub fn trocar_pasta(&mut self, nova: PathBuf) -> Result<bool, String> {
+        if nova == self.pasta {
+            return Ok(false);
+        }
+        std::fs::create_dir_all(&nova).map_err(|e| format!("Erro ao criar {}: {e}", nova.display()))?;
+        let destino = nova.join(ARQUIVO_BANCO);
+        let copiou = !destino.exists();
+        if copiou {
+            // VACUUM INTO grava uma cópia consistente do banco aberto.
+            let caminho = destino.to_string_lossy().replace('\'', "''");
+            self.conn
+                .execute_batch(&format!("VACUUM INTO '{caminho}'"))
+                .map_err(|e| format!("Erro ao copiar o banco: {e}"))?;
+        }
+        self.conn = conectar(&nova)?;
+        self.pasta = nova;
+        self.semear_cronograma().map_err(|e| e.to_string())?;
+        let padrao = pasta_padrao()?;
+        let pasta_dados = (self.pasta != padrao).then(|| self.pasta.clone());
+        gravar_config(&Config { pasta_dados })?;
+        Ok(copiou)
+    }
+
+    /// Pasta dos backups automáticos.
+    pub fn pasta_backups(&self) -> PathBuf {
+        self.pasta.join("Backups")
+    }
+
+    /// Grava `Backups\backup-AAAA-MM-DD.json` e mantém só os 10 mais recentes.
+    pub fn backup_automatico(&self) -> Result<PathBuf, String> {
+        let pasta = self.pasta_backups();
+        std::fs::create_dir_all(&pasta).map_err(|e| e.to_string())?;
+        let arquivo = pasta.join(format!("backup-{}.json", Local::now().format(FMT_DATA)));
+        let backup = self.exportar().map_err(|e| e.to_string())?;
+        let json = serde_json::to_string_pretty(&backup).map_err(|e| e.to_string())?;
+        std::fs::write(&arquivo, json).map_err(|e| format!("Erro ao gravar o backup: {e}"))?;
+
+        let nomes: Vec<String> = std::fs::read_dir(&pasta)
+            .map_err(|e| e.to_string())?
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .collect();
+        for nome in backups_para_apagar(&nomes, BACKUPS_MANTIDOS) {
+            let _ = std::fs::remove_file(pasta.join(nome));
+        }
+        Ok(arquivo)
     }
 
     /// Na primeira execução, carrega o cronograma embutido no executável.
@@ -449,5 +585,21 @@ impl Db {
             }
         }
         tx.commit()
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn mantem_so_os_backups_automaticos_mais_recentes() {
+        let mut nomes: Vec<String> = (1..=12).map(|d| format!("backup-2026-12-{d:02}.json")).collect();
+        // Arquivos que não são backups automáticos nunca são apagados.
+        nomes.push("backup-estudos-2026-01-01.json".into());
+        nomes.push("anotacoes.txt".into());
+        let apagar = backups_para_apagar(&nomes, 10);
+        assert_eq!(apagar, vec!["backup-2026-12-01.json".to_string(), "backup-2026-12-02.json".to_string()]);
+        assert!(backups_para_apagar(&nomes[..5], 10).is_empty());
     }
 }

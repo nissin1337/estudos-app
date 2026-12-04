@@ -70,6 +70,51 @@ const Quadros = (() => {
     { id: "nota", nome: "Nota adesiva", tecla: "N" },
     { id: "conector", nome: "Conector", tecla: "C" },
   ];
+  // Atalhos de uma tecla que dá para trocar em Configurações.
+  const ACOES_TECLA = [
+    { id: "selecionar", nome: "Selecionar", padrao: "v" },
+    { id: "mao", nome: "Mover a tela", padrao: "m" },
+    { id: "caneta", nome: "Caneta", padrao: "p" },
+    { id: "marca", nome: "Marca-texto", padrao: "h" },
+    { id: "borracha", nome: "Borracha", padrao: "e" },
+    { id: "laser", nome: "Caneta laser", padrao: "l" },
+    { id: "formas", nome: "Formas", padrao: "s" },
+    { id: "texto", nome: "Texto", padrao: "t" },
+    { id: "nota", nome: "Nota adesiva", padrao: "n" },
+    { id: "conector", nome: "Conector", padrao: "c" },
+    { id: "estilo", nome: "Linha contínua / tracejada / pontilhada", padrao: "d" },
+    { id: "inserir", nome: "Inserir PDF ou imagem", padrao: "i" },
+  ];
+  // Teclas que já têm outra função fixa no quadro (cores, zoom, ajuda, ordem...).
+  const TECLA_VALIDA = /^[\p{L}0,.;\/'\\`]$/u;
+  const teclaLivre = (k) => TECLA_VALIDA.test(k);
+  const atalhos = (() => {
+    let salvo = {};
+    try { salvo = JSON.parse(localStorage.getItem("quadro.atalhos") || "{}"); } catch { /* usa o padrão */ }
+    const r = {};
+    const usadas = new Set();
+    for (const a of ACOES_TECLA) {
+      const k = typeof salvo[a.id] === "string" ? salvo[a.id].toLowerCase() : "";
+      r[a.id] = teclaLivre(k) && !usadas.has(k) ? k : a.padrao;
+      usadas.add(r[a.id]);
+    }
+    // Se o padrão de alguma ação colidir com uma tecla salva de outra, volta tudo ao padrão.
+    if (usadas.size !== ACOES_TECLA.length) for (const a of ACOES_TECLA) r[a.id] = a.padrao;
+    return r;
+  })();
+  const gravarAtalhos = () => localStorage.setItem("quadro.atalhos", JSON.stringify(atalhos));
+  const nomeTecla = (k) => (k || "").toUpperCase();
+  const teclaDe = (id) => nomeTecla(atalhos[id]);
+
+  // Configurações gerais dos quadros (tema claro/escuro e fundo preto dos PDFs).
+  const config = Object.assign(
+    { tema: "escuro", pdfPreto: true, pressao: false },
+    (() => {
+      try { return JSON.parse(localStorage.getItem("quadro.config") || "{}"); } catch { return {}; }
+    })()
+  );
+  const gravarConfig = () => localStorage.setItem("quadro.config", JSON.stringify(config));
+
   const ZOOM_MIN = 0.08, ZOOM_MAX = 8;
   const FONTE = '"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif';
   const ESPERA_FORMA = 550; // ms parado no fim do traço para virar forma
@@ -985,7 +1030,7 @@ const Quadros = (() => {
   }
 
   function botoesEstilo(atual) {
-    return ESTILOS.map((e) => `<button class="qd-larg ${e === (atual || "continuo") ? "ativo" : ""}" data-estilo="${e}" title="${NOMES_ESTILO[e]} (D alterna)">${iconeEstilo(e)}</button>`).join("");
+    return ESTILOS.map((e) => `<button class="qd-larg ${e === (atual || "continuo") ? "ativo" : ""}" data-estilo="${e}" title="${NOMES_ESTILO[e]} (${teclaDe("estilo")} alterna)">${iconeEstilo(e)}</button>`).join("");
   }
 
   function desenharOpcoes() {
@@ -1374,7 +1419,8 @@ const Quadros = (() => {
       case "caneta":
       case "marca": {
         const marca = f === "marca";
-        const pr = e.pointerType === "pen" && !marca;
+        // Espessura pela pressão só se ligada em Configurações; o padrão é fixa.
+        const pr = e.pointerType === "pen" && !marca && config.pressao;
         ed.sel.clear();
         atualizarContexto();
         ed.g = {
@@ -1424,6 +1470,17 @@ const Quadros = (() => {
         if (alca) {
           iniciarRedimensionar(alca);
           break;
+        }
+        // Clicou dentro do retângulo da seleção (mesmo entre os traços ou sobre o PDF):
+        // arrasta a seleção inteira, como no Freeform.
+        const jaSel = selecionados().filter((x) => !x.trav);
+        if (jaSel.length && !e.shiftKey) {
+          const b = caixaDe(jaSel), folga = 8 / ed.cam.z;
+          if (p.x >= b.x - folga && p.x <= b.x + b.w + folga && p.y >= b.y - folga && p.y <= b.y + b.h + folga) {
+            ed.g = { tipo: "mover", x0: p.x, y0: p.y, antes: ed.doc.els, orig: new Map(jaSel.map((x) => [x.id, x])), mudou: false, alt: e.altKey };
+            atualizarContexto();
+            break;
+          }
         }
         const el = elementoEm(p.x, p.y);
         if (el && !el.trav) {
@@ -1967,12 +2024,13 @@ const Quadros = (() => {
       }
       return;
     }
-    const mapa = { v: "selecionar", p: "caneta", h: "marca", e: "borracha", l: "laser", s: "formas", t: "texto", n: "nota", c: "conector", m: "mao" };
     const kl = k.toLowerCase();
-    if (mapa[kl]) {
+    const acao = ACOES_TECLA.find((a) => atalhos[a.id] === kl);
+    if (!acao) return;
+    if (acao.id !== "estilo" && acao.id !== "inserir") {
       e.preventDefault();
-      escolherFerramenta(mapa[kl]);
-    } else if (kl === "d") {
+      escolherFerramenta(acao.id);
+    } else if (acao.id === "estilo") {
       e.preventDefault();
       const alvo = ed.ferramenta === "formas" ? pref.formas : pref.caneta;
       alvo.estilo = proximoEstilo(alvo.estilo);
@@ -1980,7 +2038,7 @@ const Quadros = (() => {
       if (ed.ferramenta !== "formas" && ed.ferramenta !== "caneta") escolherFerramenta("caneta");
       else desenharOpcoes();
       avisar(`Linha: ${NOMES_ESTILO[alvo.estilo]}`);
-    } else if (kl === "i") {
+    } else {
       e.preventDefault();
       inserirArquivos();
     }
@@ -2093,7 +2151,7 @@ const Quadros = (() => {
         const largura = Math.max(...item.paginas.map((p) => p.w));
         item.paginas.forEach((p, i) => {
           const el = { id: novoId(), t: "imagem", x: centro.x - largura / 2 + (largura - p.w) / 2, y, w: p.w, h: p.h, arq: p.arq, trav: true, pdf: item.nome, pag: i + 1 };
-          if (escuro()) el.escuro = true; // quadro escuro: PDF já entra com fundo preto
+          if (config.pdfPreto) el.escuro = true; // "PDFs com fundo preto" ligado em Configurações
           y += p.h + 28;
           paginas.push(el);
           if (!primeira) primeira = el;
@@ -2244,14 +2302,16 @@ const Quadros = (() => {
     const desenhar = () => {
       const f = ed.doc.fundo;
       const opc = (attr, valor, nome, atual) => `<button class="qd-chip ${atual === valor ? "ativo" : ""}" ${attr}="${valor}">${nome}</button>`;
-      return `<h4>Fundo do quadro</h4>
+      return `<h4>Tema (vale para todos os quadros)</h4>
         <div class="qd-linha">${opc("data-tema", "claro", "Claro", f.tema)}${opc("data-tema", "escuro", "Escuro", f.tema)}</div>
+        <h4>Fundo do quadro</h4>
         <div class="qd-linha">${opc("data-padrao", "pontos", "Pontos", f.padrao)}${opc("data-padrao", "quadriculado", "Quadriculado", f.padrao)}
         ${opc("data-padrao", "pautado", "Pautado", f.padrao)}${opc("data-padrao", "liso", "Liso", f.padrao)}</div>`;
     };
     popover(botao, desenhar(), function ligar(pop) {
       pop.querySelectorAll("[data-tema]").forEach((b) => (b.onclick = () => {
-        ed.doc.fundo.tema = b.dataset.tema;
+        ed.doc.fundo.tema = config.tema = b.dataset.tema;
+        gravarConfig();
         ed.conteudoSujo = ed.editado = true;
         ed.raiz.classList.toggle("fundo-escuro", ed.doc.fundo.tema === "escuro");
         agendarSalvar();
@@ -2272,18 +2332,18 @@ const Quadros = (() => {
 
   function ajuda() {
     const linhas = [
-      ["V", "Selecionar (clique, arraste para selecionar várias)"],
-      ["P", "Caneta (sente a pressão da mesa digitalizadora)"],
-      ["H", "Marca-texto"],
-      ["E", "Borracha (aperte E de novo: parte do traço ↔ traço inteiro)"],
-      ["L", "Caneta laser"],
-      ["S", "Formas prontas (Shift: proporção 1:1)"],
-      ["T", "Texto"],
-      ["N", "Nota adesiva"],
-      ["C", "Conector (arraste de um objeto até outro)"],
-      ["M / Espaço", "Mover a tela (segure o Espaço com outra ferramenta)"],
-      ["I", "Inserir PDF ou imagem (ou arraste o arquivo para o quadro)"],
-      ["D", "Linha contínua → tracejada → pontilhada (caneta e formas)"],
+      [teclaDe("selecionar"), "Selecionar (clique, arraste para selecionar várias)"],
+      [teclaDe("caneta"), "Caneta (sente a pressão da mesa digitalizadora)"],
+      [teclaDe("marca"), "Marca-texto"],
+      [teclaDe("borracha"), `Borracha (aperte ${teclaDe("borracha")} de novo: parte do traço ↔ traço inteiro)`],
+      [teclaDe("laser"), "Caneta laser"],
+      [teclaDe("formas"), "Formas prontas (Shift: proporção 1:1)"],
+      [teclaDe("texto"), "Texto"],
+      [teclaDe("nota"), "Nota adesiva"],
+      [teclaDe("conector"), "Conector (arraste de um objeto até outro)"],
+      [`${teclaDe("mao")} / Espaço`, "Mover a tela (segure o Espaço com outra ferramenta)"],
+      [teclaDe("inserir"), "Inserir PDF ou imagem (ou arraste o arquivo para o quadro)"],
+      [teclaDe("estilo"), "Linha contínua → tracejada → pontilhada (caneta e formas)"],
       ["1 – 9", "Cor da ferramenta atual"],
       ["Segurar no fim", "Traço vira forma perfeita (círculo, quadrado, triângulo, seta…)"],
       ["Ctrl + Z / Ctrl + Y", "Desfazer / refazer"],
@@ -2300,7 +2360,7 @@ const Quadros = (() => {
       ["Esc", "Cancelar / tirar seleção / voltar para Selecionar"],
     ];
     abrirModal(`<h2>Atalhos do quadro</h2>
-      <p class="subtitulo">Na caneta da mesa digitalizadora, a ponta de borracha (ou o botão lateral) apaga.</p>
+      <p class="subtitulo">Na caneta da mesa digitalizadora, a ponta de borracha (ou o botão lateral) apaga. As teclas de uma letra podem ser trocadas em Configurações.</p>
       <div class="qd-atalhos">${linhas.map(([k, d]) => `<kbd>${esc(k)}</kbd><span>${esc(d)}</span>`).join("")}</div>
       <div class="rodape-modal"><button class="botao primario" data-fechar>Entendi</button></div>`, { largo: true });
     document.querySelector("#modal [data-fechar]").onclick = fecharModal;
@@ -2310,7 +2370,7 @@ const Quadros = (() => {
   // Abrir e fechar o editor
   // ======================================================================
   function htmlEditor(nome) {
-    const ferramentas = FERRAMENTAS.map((f) => `<button class="qd-ferramenta" data-ferramenta="${f.id}" title="${f.nome} (${f.tecla})">${svg(f.id)}<kbd>${f.tecla}</kbd></button>`).join("");
+    const ferramentas = FERRAMENTAS.map((f) => `<button class="qd-ferramenta" data-ferramenta="${f.id}" title="${f.nome} (${teclaDe(f.id)})">${svg(f.id)}<kbd>${teclaDe(f.id)}</kbd></button>`).join("");
     return `
       <div class="qd-barra">
         <button class="qd-icone" data-acao="voltar" title="Voltar para a lista de quadros">${svg("voltar")}</button>
@@ -2326,7 +2386,7 @@ const Quadros = (() => {
         <span class="qd-sep"></span>
         <button class="qd-icone" data-acao="cenas" title="Cenas">${svg("cenas")}</button>
         <button class="qd-icone" data-acao="fundo" title="Fundo do quadro">${svg("fundo")}</button>
-        <button class="qd-icone" data-acao="inserir" title="Inserir PDF ou imagem (I)">${svg("inserir")}</button>
+        <button class="qd-icone" data-acao="inserir" title="Inserir PDF ou imagem (${teclaDe("inserir")})">${svg("inserir")}</button>
         <button class="qd-icone" data-acao="exportar" title="Exportar como PNG (Ctrl+E)">${svg("exportar")}</button>
         <button class="qd-icone" data-acao="ajuda" title="Atalhos (?)">${svg("ajuda")}</button>
       </div>
@@ -2353,7 +2413,8 @@ const Quadros = (() => {
     try { doc = q.dados ? JSON.parse(q.dados) : {}; } catch { avisar("O conteúdo deste quadro estava corrompido; abrindo vazio.", true); }
     doc = {
       v: 1,
-      fundo: { tema: "claro", padrao: "pontos", ...(doc.fundo || {}) },
+      // O tema (claro/escuro) é o mesmo para todos os quadros e vem de Configurações.
+      fundo: { padrao: "pontos", ...(doc.fundo || {}), tema: config.tema },
       cenas: Array.isArray(doc.cenas) ? doc.cenas : [],
       els: Array.isArray(doc.els) ? doc.els : [],
       cam: doc.cam,
@@ -2653,6 +2714,32 @@ const Quadros = (() => {
       document.querySelector(".app").classList.remove("modo-quadro");
     },
     aberto: () => !!ed,
+    /** Atalhos de uma tecla, editados em Configurações. */
+    atalhos: {
+      lista: () => ACOES_TECLA.map((a) => ({ id: a.id, nome: a.nome, tecla: nomeTecla(atalhos[a.id]), padrao: nomeTecla(a.padrao) })),
+      /** Grava a tecla; se outra ação já usava essa tecla, as duas trocam. Devolve o nome da outra ação ou null. */
+      definir(id, tecla) {
+        const k = String(tecla || "").toLowerCase();
+        if (!teclaLivre(k)) throw new Error("Use uma letra (ou 0 , . ; / ' \\ `). Números de 1 a 9, Espaço, + - ? [ ] já têm outra função.");
+        const outra = ACOES_TECLA.find((a) => a.id !== id && atalhos[a.id] === k);
+        if (outra) atalhos[outra.id] = atalhos[id];
+        atalhos[id] = k;
+        gravarAtalhos();
+        return outra ? { nome: outra.nome, tecla: nomeTecla(atalhos[outra.id]) } : null;
+      },
+      restaurar() {
+        for (const a of ACOES_TECLA) atalhos[a.id] = a.padrao;
+        gravarAtalhos();
+      },
+    },
+    /** Tema dos quadros e fundo preto dos PDFs, editados em Configurações. */
+    config: {
+      ler: () => ({ ...config }),
+      definir(chave, valor) {
+        config[chave] = valor;
+        gravarConfig();
+      },
+    },
     areaGlobal: null,
     /** Só para inspeção nos testes automatizados. */
     _teste: { els: () => (ed ? ed.doc.els : []), cam: () => ed && ed.cam, importar: (c, pos) => importarCaminhos(c, pos) },

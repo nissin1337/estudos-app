@@ -22,7 +22,8 @@ precisa instalar.
   aprofundado.
 - **Quadros**: quadro branco infinito (veja abaixo).
 - **Configurações**: pasta dos dados (pode ser uma pasta sincronizada na nuvem), "Iniciar
-  junto com o Windows" e backups automáticos.
+  junto com o Windows", backups automáticos, tema dos quadros (claro ou escuro), fundo preto
+  dos PDFs, espessura da caneta (fixa ou pela pressão) e as teclas de atalho do quadro.
 
 ## Novidade da 1.2.0: Quadros
 Um quadro branco infinito para cada matéria ou assunto, com busca na lista de quadros
@@ -30,8 +31,10 @@ Um quadro branco infinito para cada matéria ou assunto, com busca na lista de q
 
 - **PDF da matéria**: arraste o PDF para a lista (cria um quadro com ele) ou para dentro de
   um quadro e escreva por cima. As páginas são convertidas pelo leitor de PDF do próprio
-  Windows. O botão **Fundo preto** deixa as páginas escuras, bom para estudar à noite.
-- **Caneta com pressão** (mesa digitalizadora), em linha contínua, tracejada ou pontilhada;
+  Windows. Por padrão o quadro é escuro e os PDFs entram com **fundo preto** (dá para
+  mudar em Configurações, e o botão "Fundo preto" troca página por página).
+- **Caneta** para mesa digitalizadora, com espessura fixa (ou variando com a pressão, se
+  ligar em Configurações), em linha contínua, tracejada ou pontilhada;
   marca-texto; borracha (parte do traço ou traço inteiro; a ponta de borracha da caneta
   também apaga) e **caneta laser** para apontar sem deixar marca.
 - **Formas perfeitas**: desenhe à mão e segure a caneta parada no fim; o traço vira círculo,
@@ -43,6 +46,9 @@ Um quadro branco infinito para cada matéria ou assunto, com busca na lista de q
   ou pautado, e exportação em PNG.
 
 ### Atalhos do quadro
+As teclas de uma letra podem ser trocadas em **Configurações → Atalhos do quadro**: clique na
+tecla e aperte a nova. Os padrões são:
+
 | Tecla | Ação |
 |---|---|
 | V | Selecionar |

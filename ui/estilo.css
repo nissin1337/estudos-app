@@ -478,6 +478,10 @@ label.rotulo-campo { display: block; font-size: 13px; color: var(--suave); margi
 .config-bloco:first-of-type { border-top: 0; padding-top: 4px; }
 .config-bloco h3 { margin: 0 0 8px; font-size: 15px; }
 .config-bloco p { margin: 6px 0; color: var(--suave); line-height: 1.5; }
+.config-atalhos { display: grid; grid-template-columns: 1fr auto 1fr auto; gap: 6px 14px; align-items: center; margin: 10px 0; }
+.config-atalhos span { color: var(--texto); font-size: 13.5px; }
+.config-atalhos .tecla-atalho { min-width: 64px; justify-content: center; font-family: ui-monospace, Consolas, monospace; font-weight: 700; padding: 4px 10px; }
+.config-atalhos .tecla-atalho.gravando { border-color: var(--ouro); color: var(--ouro); }
 .caminho { font-family: Consolas, monospace; font-size: 12.5px; background: var(--cartao-2); padding: 8px 10px; border-radius: 8px; overflow-wrap: anywhere; user-select: text; }
 .linha-botoes { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .dica { border-left: 3px solid var(--amarelo); padding: 2px 0 2px 12px; }

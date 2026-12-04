@@ -1061,6 +1061,24 @@ function modalConfig() {
       <label class="alternar" style="color:var(--texto)"><input type="checkbox" id="iniciar" ${D.iniciar_com_windows ? "checked" : ""}><span class="trilho"></span>Iniciar junto com o Windows</label>
     </div>
     <div class="config-bloco">
+      <h3>Quadros</h3>
+      <div class="linha-botoes" id="tema-quadros">
+        <span style="color:var(--texto)">Tema:</span>
+        <button class="botao ${Quadros.config.ler().tema === "claro" ? "primario" : ""}" data-tema="claro">Claro</button>
+        <button class="botao ${Quadros.config.ler().tema === "escuro" ? "primario" : ""}" data-tema="escuro">Escuro</button>
+      </div>
+      <label class="alternar" style="color:var(--texto);margin-top:10px"><input type="checkbox" id="pdf-preto" ${Quadros.config.ler().pdfPreto ? "checked" : ""}><span class="trilho"></span>PDFs entram com fundo preto</label>
+      <p class="muito-suave">Dá para trocar página por página no botão "Fundo preto" do quadro.</p>
+      <label class="alternar" style="color:var(--texto);margin-top:10px"><input type="checkbox" id="caneta-pressao" ${Quadros.config.ler().pressao ? "checked" : ""}><span class="trilho"></span>Espessura da caneta muda com a pressão</label>
+      <p class="muito-suave">Desligado: o traço tem sempre a mesma espessura.</p>
+    </div>
+    <div class="config-bloco">
+      <h3>Atalhos do quadro</h3>
+      <p>Clique numa tecla e aperte a nova. Se ela já for de outra ação, as duas trocam.</p>
+      <div class="config-atalhos" id="atalhos-quadro"></div>
+      <div class="linha-botoes"><button class="botao fantasma" id="atalhos-padrao">Voltar ao padrão</button></div>
+    </div>
+    <div class="config-bloco">
       <h3>Backup automático</h3>
       <p>Ao fechar o app, um backup é salvo em:</p>
       <div class="caminho">${esc(D.pasta_backups)}</div>
@@ -1096,9 +1114,56 @@ function modalConfig() {
     const r = await executar("definir_inicializacao", { ligar: e.target.checked });
     if (!r.ok) e.target.checked = !e.target.checked;
   };
+  $$("#tema-quadros [data-tema]", m).forEach((b) => (b.onclick = () => {
+    Quadros.config.definir("tema", b.dataset.tema);
+    $$("#tema-quadros [data-tema]", m).forEach((x) => x.classList.toggle("primario", x === b));
+  }));
+  $("#pdf-preto", m).onchange = (e) => Quadros.config.definir("pdfPreto", e.target.checked);
+  $("#caneta-pressao", m).onchange = (e) => Quadros.config.definir("pressao", e.target.checked);
+  desenharAtalhosQuadro(m);
+  $("#atalhos-padrao", m).onclick = () => {
+    Quadros.atalhos.restaurar();
+    desenharAtalhosQuadro(m);
+    avisar("Atalhos do quadro voltaram ao padrão");
+  };
   $("#backup-agora", m).onclick = async () => {
     try { avisar(await invoke("backup_agora")); } catch (e) { avisar(String(e), true); }
   };
+}
+
+/** Lista de atalhos do quadro em Configurações; um clique grava a próxima tecla apertada. */
+function desenharAtalhosQuadro(m) {
+  const caixa = $("#atalhos-quadro", m);
+  caixa.innerHTML = Quadros.atalhos.lista().map((a) =>
+    `<span>${esc(a.nome)}</span><button class="botao tecla-atalho" data-acao-tecla="${a.id}" title="Padrão: ${esc(a.padrao)}">${esc(a.tecla)}</button>`).join("");
+  $$("[data-acao-tecla]", caixa).forEach((b) => (b.onclick = () => {
+    if (b.classList.contains("gravando")) return;
+    $$(".gravando", caixa).forEach((x) => x.click && x.dispatchEvent(new Event("cancelar")));
+    const antes = b.textContent;
+    b.classList.add("gravando");
+    b.textContent = "Aperte…";
+    const fim = () => {
+      window.removeEventListener("keydown", tecla, true);
+      b.removeEventListener("cancelar", fim);
+      b.classList.remove("gravando");
+    };
+    const tecla = (e) => {
+      if (["Shift", "Control", "Alt", "Meta", "CapsLock"].includes(e.key)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      fim();
+      if (e.key === "Escape") { b.textContent = antes; return; }
+      try {
+        const outra = Quadros.atalhos.definir(b.dataset.acaoTecla, e.key);
+        if (outra) avisar(`Trocou com "${outra.nome}", que agora usa ${outra.tecla}`);
+      } catch (erro) {
+        avisar(erro.message, true);
+      }
+      desenharAtalhosQuadro(m);
+    };
+    b.addEventListener("cancelar", () => { b.textContent = antes; fim(); });
+    window.addEventListener("keydown", tecla, true);
+  }));
 }
 
 // ======================================================================

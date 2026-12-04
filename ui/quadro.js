@@ -38,6 +38,7 @@ const Quadros = (() => {
     mais: '<path d="M12 5v14M5 12h14"/>',
     menos: '<path d="M5 12h14"/>',
     lapis: '<path d="M4 20h4L19 9l-4-4L4 16v4z"/>',
+    barras: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 4v16M8 15h13"/>',
     fundoPreto: '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/>',
     vazio: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21l4-4 4 4M7 10l3 3 3-2 4 3"/>',
   };
@@ -115,7 +116,9 @@ const Quadros = (() => {
   );
   const gravarConfig = () => localStorage.setItem("quadro.config", JSON.stringify(config));
 
-  const ZOOM_MIN = 0.08, ZOOM_MAX = 8;
+  const ZOOM_MIN = 0.15, ZOOM_MAX = 8;
+  // Páginas A4 em pé (em px de tela a 100%, igual às páginas de PDF), uma embaixo da outra.
+  const PAG_W = 794, PAG_H = 1123, PAG_VAO = 28, PAG_PASSO = PAG_H + PAG_VAO;
   const FONTE = '"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif';
   const ESPERA_FORMA = 550; // ms parado no fim do traço para virar forma
   // Laser: os traços ficam inteiros enquanto você desenha e somem juntos
@@ -556,7 +559,46 @@ const Quadros = (() => {
 
   const caixaDe = (els) => els.reduce((b, e) => unir(b, caixa(e)), null);
 
+  /** Não deixa a tela sair das páginas: começa no topo, não passa da última página nem dos lados. */
+  function prenderCamera() {
+    const n = numPaginas(ed.doc.els);
+    let x0 = 0, x1 = PAG_W;
+    const b = caixaDe(ed.doc.els);
+    if (b) { x0 = Math.min(x0, b.x); x1 = Math.max(x1, b.x + b.w); } // conteúdo que sobra para os lados continua alcançável
+    const y0 = 0, y1 = n * PAG_PASSO - PAG_VAO;
+    const m = 40 / ed.cam.z, vw = ed.w / ed.cam.z, vh = ed.h / ed.cam.z;
+    if (vw >= x1 - x0 + 2 * m) ed.cam.x = (x0 + x1) / 2 - vw / 2;
+    else ed.cam.x = limitar(ed.cam.x, x0 - m, x1 + m - vw);
+    if (vh >= y1 - y0 + 2 * m) ed.cam.y = y0 - m;
+    else ed.cam.y = limitar(ed.cam.y, y0 - m, y1 + m - vh);
+  }
+
+  /** Vista inicial: topo da primeira página, ocupando bem a largura da tela. */
+  function inicioPaginas() {
+    const z = limitar((ed.w - 220) / PAG_W, 0.4, 1.4);
+    ed.cam = { z, x: PAG_W / 2 - ed.w / 2 / z, y: -40 / z };
+  }
+
+  /** Quadros antigos (infinitos): o conteúdo vai para a primeira página; PDFs encaixam nas páginas. */
+  function converterParaPaginas(els) {
+    if (!els.length) return els;
+    const b = caixaDe(els);
+    const pdf = els.filter((e) => e.pdf).sort((a, c) => a.y - c.y)[0];
+    let dx, dy;
+    if (pdf) {
+      dx = (PAG_W - pdf.w) / 2 - pdf.x;
+      dy = -pdf.y;
+    } else {
+      dx = (b.w <= PAG_W - 80 ? 40 : Math.max(0, (PAG_W - b.w) / 2)) - b.x;
+      dy = 40 - b.y;
+    }
+    const topo = b.y + dy;
+    if (topo < 0) dy += Math.ceil(-topo / PAG_PASSO) * PAG_PASSO;
+    return els.map((e) => (e.t === "conector" ? e : moverEl(e, dx, dy)));
+  }
+
   function camMudou() {
+    prenderCamera();
     pedirBase();
     pedirSobre();
     posicionarContexto();
@@ -594,9 +636,52 @@ const Quadros = (() => {
     return tema === "escuro" ? "#0d1a2d" : "#fcfcfa";
   }
 
-  function desenharFundo(ctx, w, h, cam, fundo) {
-    ctx.fillStyle = corFundo(fundo.tema);
+  /** Quantas páginas o quadro tem: até a última com conteúdo, mais uma em branco embaixo. */
+  function numPaginas(els) {
+    let fim = -Infinity;
+    for (const el of els) {
+      const b = caixa(el);
+      if (b.w || b.h) fim = Math.max(fim, b.y + b.h);
+    }
+    const ultima = fim === -Infinity ? -1 : Math.floor(Math.max(0, fim - 1) / PAG_PASSO);
+    return Math.max(1, ultima + 2);
+  }
+
+  /** Mesa (fora das páginas) e as páginas com o padrão do fundo. */
+  function desenharFundo(ctx, w, h, cam, fundo, nPag) {
+    const escuroF = fundo.tema === "escuro";
+    ctx.fillStyle = escuroF ? "#060d18" : "#dfe3ea";
     ctx.fillRect(0, 0, w, h);
+    const z = cam.z;
+    for (let i = 0; i < nPag; i++) {
+      const x = (0 - cam.x) * z, y = (i * PAG_PASSO - cam.y) * z, pw = PAG_W * z, ph = PAG_H * z;
+      if (y > h || y + ph < 0 || x > w || x + pw < 0) continue;
+      ctx.fillStyle = escuroF ? "rgba(0,0,0,.45)" : "rgba(20,30,50,.14)";
+      ctx.fillRect(x + 2, y + 3, pw, ph);
+      ctx.fillStyle = corFundo(fundo.tema);
+      ctx.fillRect(x, y, pw, ph);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(x, y, pw, ph);
+      ctx.clip();
+      desenharPadrao(ctx, w, h, cam, fundo);
+      ctx.restore();
+      ctx.strokeStyle = escuroF ? "rgba(148,170,205,.14)" : "rgba(30,50,90,.12)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(Math.round(x) + 0.5, Math.round(y) + 0.5, Math.round(pw), Math.round(ph));
+      if (nPag > 1 && z > 0.25) {
+        ctx.fillStyle = escuroF ? "rgba(148,170,205,.45)" : "rgba(30,50,90,.4)";
+        ctx.font = `600 ${Math.round(limitar(11 * z, 9, 13))}px ${FONTE}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "bottom";
+        ctx.fillText(`${i + 1} / ${nPag}`, x + pw / 2, y + ph - 8 * z);
+        ctx.textAlign = "start";
+        ctx.textBaseline = "alphabetic";
+      }
+    }
+  }
+
+  function desenharPadrao(ctx, w, h, cam, fundo) {
     if (fundo.padrao === "liso") return;
     const esc = fundo.tema === "escuro";
     const base = fundo.padrao === "pautado" ? 32 : 24;
@@ -621,7 +706,7 @@ const Quadros = (() => {
   function desenharBase() {
     const ctx = ed.ctxBase, dpr = ed.dpr, { x, y, z } = ed.cam;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    desenharFundo(ctx, ed.w, ed.h, ed.cam, ed.doc.fundo);
+    desenharFundo(ctx, ed.w, ed.h, ed.cam, ed.doc.fundo, numPaginas(ed.doc.els));
     ctx.setTransform(dpr * z, 0, 0, dpr * z, -x * z * dpr, -y * z * dpr);
     const v = visivel();
     const ocultos = ed.g && ed.g.ocultos;
@@ -963,7 +1048,7 @@ const Quadros = (() => {
     canvas.height = H;
     const ctx = canvas.getContext("2d");
     const cam = { z, x: b.x + b.w / 2 - W / 2 / z, y: b.y + b.h / 2 - H / 2 / z };
-    desenharFundo(ctx, W, H, cam, e.doc.fundo);
+    desenharFundo(ctx, W, H, cam, e.doc.fundo, numPaginas(e.doc.els));
     ctx.setTransform(z, 0, 0, z, -cam.x * z, -cam.y * z);
     for (const el of els) desenharEl(ctx, el, z);
     return canvas;
@@ -2086,6 +2171,11 @@ const Quadros = (() => {
       return;
     }
     if (e.altKey) return;
+    if (k === "Tab") {
+      e.preventDefault();
+      alternarBarras();
+      return;
+    }
     if (k === "Escape") {
       if (ed.g) cancelarGesto();
       else if (ed.sel.size) { ed.sel.clear(); atualizarContexto(); }
@@ -2238,27 +2328,25 @@ const Quadros = (() => {
     const topo = [];
     let y = soltouEmCima ? centro.y : ed.cam.y + 40 / ed.cam.z;
     // PDF pelo botão num quadro que já tem coisas: vai para o lado, sem cobrir nada.
-    const temPdf = r.itens.some((i) => i.tipo === "pdf");
-    if (temPdf && !soltouEmCima && ed.doc.els.length) {
-      const b = caixaDe(ed.doc.els);
-      const largura = Math.max(...r.itens.filter((i) => i.tipo === "pdf").flatMap((i) => i.paginas.map((p) => p.w)));
-      centro.x = b.x + b.w + 120 + largura / 2;
-      y = b.y;
-    }
+    // PDF: cada página vai numa página do quadro. Pelo botão, começa na primeira página livre;
+    // arrastado, começa na página onde foi solto.
+    let pagQuadro = soltouEmCima ? Math.max(0, Math.floor(centro.y / PAG_PASSO)) : numPaginas(ed.doc.els) - 1;
+    if (!soltouEmCima && !ed.doc.els.length) pagQuadro = 0;
     let deslocamento = 0;
     let primeira = null;
     for (const item of r.itens) {
       if (item.tipo === "pdf") {
         // Páginas lado a lado na vertical, como num leitor de PDF.
-        const largura = Math.max(...item.paginas.map((p) => p.w));
         item.paginas.forEach((p, i) => {
-          const el = { id: novoId(), t: "imagem", x: centro.x - largura / 2 + (largura - p.w) / 2, y, w: p.w, h: p.h, arq: p.arq, trav: true, pdf: item.nome, pag: i + 1 };
+          // Página maior que A4 (ex.: slide deitado) é reduzida para caber na folha.
+          const k = Math.min(1, PAG_W / p.w, PAG_H / p.h);
+          const w = p.w * k, h = p.h * k;
+          const el = { id: novoId(), t: "imagem", x: (PAG_W - w) / 2, y: pagQuadro * PAG_PASSO + (PAG_H - h) / 2, w, h, arq: p.arq, trav: true, pdf: item.nome, pag: i + 1 };
           if (config.pdfPreto) el.escuro = true; // "PDFs com fundo preto" ligado em Configurações
-          y += p.h + 28;
+          pagQuadro++;
           paginas.push(el);
           if (!primeira) primeira = el;
         });
-        y += 60;
       } else {
         const img = imagem(item.arq);
         try { await img.decode(); } catch { /* mostra mesmo assim */ }
@@ -2275,8 +2363,8 @@ const Quadros = (() => {
     while (i < ed.doc.els.length && ed.doc.els[i].pdf) i++;
     aplicar([...ed.doc.els.slice(0, i), ...paginas, ...ed.doc.els.slice(i), ...topo]);
     if (primeira) {
-      const z = limitar(Math.min((ed.w * 0.8) / primeira.w, 1.6), ZOOM_MIN, ZOOM_MAX);
-      ed.cam = { z, x: primeira.x + primeira.w / 2 - ed.w / 2 / z, y: primeira.y - 30 / z };
+      const z = ed.cam.z;
+      ed.cam = { z, x: PAG_W / 2 - ed.w / 2 / z, y: Math.floor(primeira.y / PAG_PASSO) * PAG_PASSO - 40 / z };
       camMudou();
       escolherFerramenta("caneta");
     } else if (topo.length) {
@@ -2461,6 +2549,7 @@ const Quadros = (() => {
       ["Ctrl + 0", "Zoom 100%"],
       ["Ctrl + E", "Exportar como PNG"],
       ["Esc", "Cancelar / tirar seleção / voltar para Selecionar"],
+      ["Tab", "Ocultar / mostrar as barras de ferramentas"],
     ];
     abrirModal(`<h2>Atalhos do quadro</h2>
       <p class="subtitulo">Na caneta da mesa digitalizadora, a ponta de borracha (ou o botão lateral) apaga. As teclas de uma letra podem ser trocadas em Configurações.</p>
@@ -2472,6 +2561,20 @@ const Quadros = (() => {
   // ======================================================================
   // Abrir e fechar o editor
   // ======================================================================
+  /** Esconde a barra de ferramentas da esquerda e a de opções de baixo (os atalhos continuam valendo). */
+  function aplicarBarras() {
+    if (!ed) return;
+    ed.raiz.classList.toggle("sem-barras", !!pref.semBarras);
+    const b = ed.raiz.querySelector('[data-acao="barras"]');
+    if (b) b.classList.toggle("ativo", !!pref.semBarras);
+  }
+  function alternarBarras() {
+    pref.semBarras = !pref.semBarras;
+    gravarPref();
+    aplicarBarras();
+    avisar(pref.semBarras ? "Barras ocultas (Tab mostra de novo)" : "Barras visíveis");
+  }
+
   function htmlEditor(nome) {
     const ferramentas = FERRAMENTAS.map((f) => `<button class="qd-ferramenta" data-ferramenta="${f.id}" title="${f.nome} (${teclaDe(f.id)})">${svg(f.id)}<kbd>${teclaDe(f.id)}</kbd></button>`).join("");
     return `
@@ -2491,6 +2594,7 @@ const Quadros = (() => {
         <button class="qd-icone" data-acao="fundo" title="Fundo do quadro">${svg("fundo")}</button>
         <button class="qd-icone" data-acao="inserir" title="Inserir PDF ou imagem (${teclaDe("inserir")})">${svg("inserir")}</button>
         <button class="qd-icone" data-acao="exportar" title="Exportar como PNG (Ctrl+E)">${svg("exportar")}</button>
+        <button class="qd-icone" data-acao="barras" title="Ocultar/mostrar as barras de ferramentas (Tab)">${svg("barras")}</button>
         <button class="qd-icone" data-acao="ajuda" title="Atalhos (?)">${svg("ajuda")}</button>
       </div>
       <div class="qd-area">
@@ -2521,6 +2625,7 @@ const Quadros = (() => {
       cenas: Array.isArray(doc.cenas) ? doc.cenas : [],
       els: Array.isArray(doc.els) ? doc.els : [],
       cam: doc.cam,
+      modo: doc.modo,
     };
     const pagina = document.getElementById("pagina");
     document.querySelector(".app").classList.add("modo-quadro");
@@ -2534,13 +2639,19 @@ const Quadros = (() => {
       ultimaMini: Date.now(), pendente: false, editando: null, ponteiro: null, espaco: false,
     };
     ligarEditor();
+    aplicarBarras();
     redimensionarTela();
+    let converteu = false;
+    if (doc.modo !== "paginas") {
+      doc.els = converterParaPaginas(doc.els);
+      doc.modo = "paginas";
+      doc.cam = null;
+      converteu = doc.els.length > 0;
+    }
     if (doc.cam && doc.cam.z) {
       ed.cam = { x: doc.cam.x, y: doc.cam.y, z: doc.cam.z };
-    } else if (doc.els.length) {
-      enquadrar(caixaDe(doc.els));
     } else {
-      ed.cam = { x: -ed.w / 2, y: -ed.h / 2, z: 1 };
+      inicioPaginas();
     }
     escolherFerramenta("caneta");
     camMudou();
@@ -2548,6 +2659,10 @@ const Quadros = (() => {
     clearTimeout(ed.timerSalvar);
     ed.pendente = false;
     estadoSalvo("Salvo");
+    if (converteu) {
+      ed.conteudoSujo = ed.editado = true;
+      agendarSalvar();
+    }
     ouvirArquivos();
   }
 
@@ -2602,6 +2717,7 @@ const Quadros = (() => {
       inserir: inserirArquivos,
       exportar,
       ajuda,
+      barras: () => alternarBarras(),
     };
     r.querySelectorAll(".qd-barra [data-acao]").forEach((b) => (b.onclick = () => acoes[b.dataset.acao](b)));
     r.addEventListener("pointerdown", (e) => {

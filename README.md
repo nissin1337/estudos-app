@@ -22,14 +22,20 @@ precisa instalar.
 - **Histórico**: tudo o que você já estudou e revisou, com o tempo de cada sessão.
 - **Aprofundamento**: por semana, as matérias que você estudou, para marcar o que já foi
   aprofundado.
-- **Quadros**: quadro branco infinito (veja abaixo).
+- **Quadros**: quadro branco em páginas A4 (veja abaixo).
 - **Configurações**: pasta dos dados (pode ser uma pasta sincronizada na nuvem), "Iniciar
   junto com o Windows", backups automáticos, tema dos quadros (claro ou escuro), fundo preto
   dos PDFs, espessura da caneta (fixa ou pela pressão) e as teclas de atalho do quadro.
 
 ## Novidade da 1.2.0: Quadros
-Um quadro branco infinito para cada matéria ou assunto, com busca na lista de quadros
+Um quadro branco para cada matéria ou assunto, com busca na lista de quadros
 (pelo nome, pelo texto escrito e pelo nome dos PDFs).
+
+- **Páginas A4 em pé**: o quadro começa no topo da primeira página e, quando você escreve
+  na última, uma página nova aparece embaixo. A tela não passa das páginas (quadros antigos
+  foram convertidos para páginas automaticamente).
+- **Ocultar as barras**: o botão na barra de cima (ou a tecla Tab) esconde a barra de
+  ferramentas e a de opções, deixando só a página.
 
 - **PDF da matéria**: arraste o PDF para a lista (cria um quadro com ele) ou para dentro de
   um quadro e escreva por cima. As páginas são convertidas pelo leitor de PDF do próprio
@@ -68,6 +74,7 @@ tecla e aperte a nova. Os padrões são:
 | 1 – 9 | Cor da ferramenta atual |
 | Ctrl+Z / Ctrl+Y | Desfazer / refazer |
 | Delete | Apagar a seleção |
+| Tab | Ocultar / mostrar as barras |
 | ? | Ver todos os atalhos |
 
 ## Dados

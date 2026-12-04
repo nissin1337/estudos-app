@@ -595,6 +595,8 @@ label.rotulo-campo { display: block; font-size: 13px; color: var(--suave); margi
 .qd-ferramenta svg { width: 21px; height: 21px; }
 .qd-ferramenta:hover { background: var(--cartao-2); color: var(--texto); }
 .qd-ferramenta.ativo { background: var(--gradiente); color: var(--texto-destaque); box-shadow: var(--sombra-destaque); }
+.qd.sem-barras .qd-ferramentas, .qd.sem-barras .qd-opcoes { display: none !important; }
+.qd-icone.ativo { color: var(--ouro); }
 .qd-ferramenta kbd { position: absolute; right: 3px; bottom: 2px; font: 600 8.5px var(--fonte); opacity: .55; }
 
 .qd-opcoes {

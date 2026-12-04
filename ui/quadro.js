@@ -38,6 +38,8 @@ const Quadros = (() => {
     mais: '<path d="M12 5v14M5 12h14"/>',
     menos: '<path d="M5 12h14"/>',
     lapis: '<path d="M4 20h4L19 9l-4-4L4 16v4z"/>',
+    pagMais: '<path d="M6 3h9l4 4v14H6z"/><path d="M12.5 10.5v6M9.5 13.5h6"/>',
+    pagMenos: '<path d="M6 3h9l4 4v14H6z"/><path d="M9.5 13.5h6"/>',
     barras: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 4v16M8 15h13"/>',
     fundoPreto: '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/>',
     vazio: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21l4-4 4 4M7 10l3 3 3-2 4 3"/>',
@@ -561,7 +563,7 @@ const Quadros = (() => {
 
   /** Não deixa a tela sair das páginas: começa no topo, não passa da última página nem dos lados. */
   function prenderCamera() {
-    const n = numPaginas(ed.doc.els);
+    const n = numPaginas(ed.doc.els, ed.doc.paginas);
     let x0 = 0, x1 = PAG_W;
     const b = caixaDe(ed.doc.els);
     if (b) { x0 = Math.min(x0, b.x); x1 = Math.max(x1, b.x + b.w); } // conteúdo que sobra para os lados continua alcançável
@@ -636,15 +638,60 @@ const Quadros = (() => {
     return tema === "escuro" ? "#0d1a2d" : "#fcfcfa";
   }
 
-  /** Quantas páginas o quadro tem: até a última com conteúdo, mais uma em branco embaixo. */
-  function numPaginas(els) {
+  /** Quantas páginas o quadro tem: as criadas pelo botão (ou pelo PDF), e sempre até a última com conteúdo. */
+  function numPaginas(els, criadas) {
     let fim = -Infinity;
     for (const el of els) {
       const b = caixa(el);
       if (b.w || b.h) fim = Math.max(fim, b.y + b.h);
     }
     const ultima = fim === -Infinity ? -1 : Math.floor(Math.max(0, fim - 1) / PAG_PASSO);
-    return Math.max(1, ultima + 2);
+    return Math.max(1, criadas || 1, ultima + 1);
+  }
+
+  /** Página de um elemento: a que contém o centro dele. */
+  function paginaDe(el) {
+    const b = caixa(el);
+    return Math.floor((b.y + b.h / 2) / PAG_PASSO);
+  }
+  function paginaTemConteudo(i) {
+    return ed.doc.els.some((el) => paginaDe(el) === i);
+  }
+  /** Página que está no meio da tela. */
+  function paginaAtual() {
+    const n = numPaginas(ed.doc.els, ed.doc.paginas);
+    return limitar(Math.floor((ed.cam.y + ed.h / 2 / ed.cam.z) / PAG_PASSO), 0, n - 1);
+  }
+  function irParaPagina(i) {
+    ed.cam.y = i * PAG_PASSO - 40 / ed.cam.z;
+    camMudou();
+  }
+
+  /** Nova página em branco depois da que está na tela; as de baixo descem. */
+  function adicionarPagina() {
+    const n = numPaginas(ed.doc.els, ed.doc.paginas), p = paginaAtual();
+    const novos = ed.doc.els.map((el) => (paginaDe(el) > p ? moverEl(el, 0, PAG_PASSO) : el));
+    aplicar(novos, n + 1);
+    irParaPagina(p + 1);
+    avisar(`Página ${p + 2} adicionada`);
+  }
+
+  /** Apaga a página que está na tela, com o que estiver nela; as de baixo sobem. */
+  function apagarPagina() {
+    const n = numPaginas(ed.doc.els, ed.doc.paginas), p = paginaAtual();
+    if (n === 1 && !ed.doc.els.length) {
+      avisar("O quadro precisa de pelo menos uma página");
+      return;
+    }
+    const novos = [];
+    for (const el of ed.doc.els) {
+      const pg = paginaDe(el);
+      if (pg === p) continue;
+      novos.push(pg > p ? moverEl(el, 0, -PAG_PASSO) : el);
+    }
+    aplicar(novos, Math.max(1, n - 1));
+    irParaPagina(Math.min(p, Math.max(1, n - 1) - 1));
+    avisar(n === 1 ? "Página limpa (Ctrl+Z desfaz)" : `Página ${p + 1} apagada (Ctrl+Z desfaz)`);
   }
 
   /** Mesa (fora das páginas) e as páginas com o padrão do fundo. */
@@ -706,7 +753,7 @@ const Quadros = (() => {
   function desenharBase() {
     const ctx = ed.ctxBase, dpr = ed.dpr, { x, y, z } = ed.cam;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    desenharFundo(ctx, ed.w, ed.h, ed.cam, ed.doc.fundo, numPaginas(ed.doc.els));
+    desenharFundo(ctx, ed.w, ed.h, ed.cam, ed.doc.fundo, numPaginas(ed.doc.els, ed.doc.paginas));
     ctx.setTransform(dpr * z, 0, 0, dpr * z, -x * z * dpr, -y * z * dpr);
     const v = visivel();
     const ocultos = ed.g && ed.g.ocultos;
@@ -944,13 +991,23 @@ const Quadros = (() => {
     return ed.doc.els.filter((e) => ed.sel.has(e.id));
   }
 
-  /** Troca a lista de elementos guardando o estado anterior para desfazer. */
-  function aplicar(novos) {
-    if (novos === ed.doc.els) return;
-    ed.hist.push(ed.doc.els);
+  /** Estado para desfazer: elementos e número de páginas. (Entradas que são só uma lista mantêm as páginas.) */
+  function estadoAtual() {
+    return { els: ed.doc.els, pag: ed.doc.paginas };
+  }
+  function restaurar(s) {
+    if (Array.isArray(s)) ed.doc.els = s;
+    else { ed.doc.els = s.els; ed.doc.paginas = s.pag; }
+  }
+
+  /** Troca a lista de elementos (e, se dado, o número de páginas) guardando o estado anterior para desfazer. */
+  function aplicar(novos, paginas) {
+    if (novos === ed.doc.els && (paginas === undefined || paginas === ed.doc.paginas)) return;
+    ed.hist.push(estadoAtual());
     if (ed.hist.length > 300) ed.hist.shift();
     ed.futuro = [];
     ed.doc.els = novos;
+    if (paginas !== undefined) ed.doc.paginas = paginas;
     alterou();
   }
 
@@ -968,15 +1025,15 @@ const Quadros = (() => {
 
   function desfazer() {
     if (!ed.hist.length) return;
-    ed.futuro.push(ed.doc.els);
-    ed.doc.els = ed.hist.pop();
+    ed.futuro.push(estadoAtual());
+    restaurar(ed.hist.pop());
     alterou();
   }
 
   function refazer() {
     if (!ed.futuro.length) return;
-    ed.hist.push(ed.doc.els);
-    ed.doc.els = ed.futuro.pop();
+    ed.hist.push(estadoAtual());
+    restaurar(ed.futuro.pop());
     alterou();
   }
 
@@ -1048,7 +1105,7 @@ const Quadros = (() => {
     canvas.height = H;
     const ctx = canvas.getContext("2d");
     const cam = { z, x: b.x + b.w / 2 - W / 2 / z, y: b.y + b.h / 2 - H / 2 / z };
-    desenharFundo(ctx, W, H, cam, e.doc.fundo, numPaginas(e.doc.els));
+    desenharFundo(ctx, W, H, cam, e.doc.fundo, numPaginas(e.doc.els, e.doc.paginas));
     ctx.setTransform(z, 0, 0, z, -cam.x * z, -cam.y * z);
     for (const el of els) desenharEl(ctx, el, z);
     return canvas;
@@ -2330,8 +2387,8 @@ const Quadros = (() => {
     // PDF pelo botão num quadro que já tem coisas: vai para o lado, sem cobrir nada.
     // PDF: cada página vai numa página do quadro. Pelo botão, começa na primeira página livre;
     // arrastado, começa na página onde foi solto.
-    let pagQuadro = soltouEmCima ? Math.max(0, Math.floor(centro.y / PAG_PASSO)) : numPaginas(ed.doc.els) - 1;
-    if (!soltouEmCima && !ed.doc.els.length) pagQuadro = 0;
+    const nAntes = numPaginas(ed.doc.els, ed.doc.paginas);
+    let pagQuadro = soltouEmCima ? Math.max(0, Math.floor(centro.y / PAG_PASSO)) : paginaTemConteudo(nAntes - 1) ? nAntes : nAntes - 1;
     let deslocamento = 0;
     let primeira = null;
     for (const item of r.itens) {
@@ -2361,7 +2418,7 @@ const Quadros = (() => {
     // Páginas de PDF ficam no fundo (acima de outras páginas), para escrever por cima.
     let i = 0;
     while (i < ed.doc.els.length && ed.doc.els[i].pdf) i++;
-    aplicar([...ed.doc.els.slice(0, i), ...paginas, ...ed.doc.els.slice(i), ...topo]);
+    aplicar([...ed.doc.els.slice(0, i), ...paginas, ...ed.doc.els.slice(i), ...topo], Math.max(nAntes, pagQuadro));
     if (primeira) {
       const z = ed.cam.z;
       ed.cam = { z, x: PAG_W / 2 - ed.w / 2 / z, y: Math.floor(primeira.y / PAG_PASSO) * PAG_PASSO - 40 / z };
@@ -2590,6 +2647,9 @@ const Quadros = (() => {
         <button class="qd-zoom" data-acao="enquadrar" data-zoom title="Ver tudo (Shift+1)">100%</button>
         <button class="qd-icone" data-acao="mais" title="Aumentar zoom (+)">${svg("mais")}</button>
         <span class="qd-sep"></span>
+        <button class="qd-icone" data-acao="pagMais" title="Adicionar uma página depois desta">${svg("pagMais")}</button>
+        <button class="qd-icone" data-acao="pagMenos" title="Apagar esta página (Ctrl+Z desfaz)">${svg("pagMenos")}</button>
+        <span class="qd-sep"></span>
         <button class="qd-icone" data-acao="cenas" title="Cenas">${svg("cenas")}</button>
         <button class="qd-icone" data-acao="fundo" title="Fundo do quadro">${svg("fundo")}</button>
         <button class="qd-icone" data-acao="inserir" title="Inserir PDF ou imagem (${teclaDe("inserir")})">${svg("inserir")}</button>
@@ -2626,6 +2686,7 @@ const Quadros = (() => {
       els: Array.isArray(doc.els) ? doc.els : [],
       cam: doc.cam,
       modo: doc.modo,
+      paginas: doc.paginas,
     };
     const pagina = document.getElementById("pagina");
     document.querySelector(".app").classList.add("modo-quadro");
@@ -2718,6 +2779,8 @@ const Quadros = (() => {
       exportar,
       ajuda,
       barras: () => alternarBarras(),
+      pagMais: () => adicionarPagina(),
+      pagMenos: () => apagarPagina(),
     };
     r.querySelectorAll(".qd-barra [data-acao]").forEach((b) => (b.onclick = () => acoes[b.dataset.acao](b)));
     r.addEventListener("pointerdown", (e) => {
@@ -2961,6 +3024,6 @@ const Quadros = (() => {
     },
     areaGlobal: null,
     /** Só para inspeção nos testes automatizados. */
-    _teste: { els: () => (ed ? ed.doc.els : []), cam: () => ed && ed.cam, importar: (c, pos) => importarCaminhos(c, pos) },
+    _teste: { els: () => (ed ? ed.doc.els : []), cam: () => ed && ed.cam, paginas: () => ed && numPaginas(ed.doc.els, ed.doc.paginas), importar: (c, pos) => importarCaminhos(c, pos) },
   };
 })();

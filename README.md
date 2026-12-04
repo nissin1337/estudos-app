@@ -31,9 +31,10 @@ precisa instalar.
 Um quadro branco para cada matéria ou assunto, com busca na lista de quadros
 (pelo nome, pelo texto escrito e pelo nome dos PDFs).
 
-- **Páginas A4 em pé**: o quadro começa no topo da primeira página e, quando você escreve
-  na última, uma página nova aparece embaixo. A tela não passa das páginas (quadros antigos
-  foram convertidos para páginas automaticamente).
+- **Páginas A4 em pé**: o quadro começa no topo da primeira página e a tela não passa das
+  páginas. Os botões da barra de cima **adicionam uma página** depois da que está na tela ou
+  **apagam a página** atual (Ctrl+Z desfaz). Ao importar um PDF, as páginas que faltam são
+  criadas sozinhas. Quadros antigos foram convertidos para páginas automaticamente.
 - **Ocultar as barras**: o botão na barra de cima (ou a tecla Tab) esconde a barra de
   ferramentas e a de opções, deixando só a página.
 

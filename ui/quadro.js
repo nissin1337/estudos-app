@@ -118,6 +118,9 @@ const Quadros = (() => {
   const ZOOM_MIN = 0.08, ZOOM_MAX = 8;
   const FONTE = '"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif';
   const ESPERA_FORMA = 550; // ms parado no fim do traço para virar forma
+  // Laser: os traços ficam inteiros enquanto você desenha e somem juntos
+  // LASER_ESPERA ms depois de levantar a caneta (esmaecendo em LASER_SUMIR ms).
+  const LASER_ESPERA = 3000, LASER_SUMIR = 700;
 
   // ---------------------------------------------------------------- estado
   const lista = { itens: null, busca: "" };
@@ -727,32 +730,27 @@ const Quadros = (() => {
       ctx.stroke();
     }
 
-    // Caneta laser: rastro que some sozinho
+    // Caneta laser: os traços ficam enquanto você desenha e somem juntos
+    // alguns segundos depois de levantar a caneta (não ficam salvos).
     if (ed.laser.length || (ed.ponteiro && ferramentaAtiva() === "laser")) {
       const agora = performance.now();
-      ed.laser = ed.laser.filter((p) => agora - p.t < 900);
+      let vida = 1;
+      if (ed.laserFim != null) vida = limitar(1 - (agora - ed.laserFim - LASER_ESPERA) / LASER_SUMIR, 0, 1);
+      if (vida <= 0) { ed.laser = []; ed.laserFim = null; }
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
-      // O rastro é desenhado em trechos (por idade), cada um num caminho só,
-      // para a transparência não acumular nas emendas.
-      const trechos = [];
-      for (let i = 1; i < ed.laser.length; i++) {
-        const a = ed.laser[i - 1], b = ed.laser[i];
-        if (b.novo) continue;
-        const nivel = Math.ceil((1 - (agora - b.t) / 900) * 10);
-        const u = trechos[trechos.length - 1];
-        if (u && u.nivel === nivel && u.fim === a) u.pts.push(b);
-        else trechos.push({ nivel, pts: [a, b] });
-        trechos[trechos.length - 1].fim = b;
-      }
       for (const camada of [0, 1]) {
-        for (const t of trechos) {
-          const vida = t.nivel / 10;
-          ctx.strokeStyle = camada ? `rgba(255,235,235,${vida})` : `rgba(255,40,40,${0.5 * vida})`;
-          ctx.lineWidth = camada ? 2.5 * vida + 0.5 : 9 * vida + 2;
+        ctx.strokeStyle = camada ? `rgba(255,235,235,${vida})` : `rgba(255,40,40,${0.5 * vida})`;
+        ctx.lineWidth = camada ? 2.5 : 10;
+        for (const t of ed.laser) {
+          if (t.length < 2) continue;
           ctx.beginPath();
-          ctx.moveTo(t.pts[0].x, t.pts[0].y);
-          for (const p of t.pts.slice(1)) ctx.lineTo(p.x, p.y);
+          const a = naTela(t[0].x, t[0].y);
+          ctx.moveTo(a.x, a.y);
+          for (let i = 1; i < t.length; i++) {
+            const b = naTela(t[i].x, t[i].y);
+            ctx.lineTo(b.x, b.y);
+          }
           ctx.stroke();
         }
       }
@@ -1078,7 +1076,7 @@ const Quadros = (() => {
         <button class="qd-chip ${pref.borracha.modo === "objeto" ? "ativo" : ""}" data-modo="objeto">Traço inteiro</button>` + sep +
         botoesLarguras(LARGURAS.borracha, pref.borracha.larg, "data-larg", false);
     } else if (f === "laser") {
-      html = '<span class="qd-dica">Aponte e arraste: o rastro some sozinho e não fica salvo.</span>';
+      html = '<span class="qd-dica">Aponte e desenhe: os traços somem 3 s depois que você levanta a caneta e não ficam salvos.</span>';
     } else if (f === "formas") {
       const grupos = {};
       for (const item of F.BIBLIOTECA) (grupos[item.grupo] = grupos[item.grupo] || []).push(item);
@@ -1465,7 +1463,8 @@ const Quadros = (() => {
         break;
       case "laser":
         ed.g = { tipo: "laser" };
-        ed.laser.push({ x: s.x, y: s.y, t: performance.now(), novo: true });
+        ed.laser.push([mundo(s.x, s.y)]);
+        ed.laserFim = null; // voltou a desenhar: nada some por enquanto
         break;
       case "formas":
         ed.g = { tipo: "forma", item: F.BIBLIOTECA.find((i) => i.id === pref.formas.item) || F.BIBLIOTECA[4], x0: p.x, y0: p.y };
@@ -1632,7 +1631,7 @@ const Quadros = (() => {
       case "laser":
         for (const ev of lista) {
           const q = posEvento(ev);
-          ed.laser.push({ x: q.x, y: q.y, t: performance.now() });
+          if (ed.laser.length) ed.laser[ed.laser.length - 1].push(mundo(q.x, q.y));
         }
         pedirSobre();
         break;
@@ -1698,6 +1697,7 @@ const Quadros = (() => {
     if (g.tipo !== "pinca" && e.pointerId !== undefined && e.pointerId !== ed.idPonteiro) return;
     clearTimeout(ed.timerForma);
     ed.g = null;
+    if (g.tipo === "laser") ed.laserFim = performance.now();
     switch (g.tipo) {
       case "pan":
         atualizarCursor();
@@ -1768,6 +1768,7 @@ const Quadros = (() => {
       ed.doc.els = g.antes;
       pedirBase();
     }
+    if (g.tipo === "laser") ed.laserFim = performance.now();
     ed.g = null;
     pedirSobre();
   }
@@ -2529,7 +2530,7 @@ const Quadros = (() => {
     ed = {
       id: q.id, nome: q.nome, raiz, base, sobre, ctxBase: base.getContext("2d"), ctxSobre: sobre.getContext("2d"),
       dpr: 1, w: 1, h: 1, doc, cam: { x: 0, y: 0, z: 1 }, sel: new Set(), ferramenta: "caneta",
-      hist: [], futuro: [], g: null, laser: [], toques: new Map(), ultimaCaneta: -1e9,
+      hist: [], futuro: [], g: null, laser: [], laserFim: null, toques: new Map(), ultimaCaneta: -1e9,
       ultimaMini: Date.now(), pendente: false, editando: null, ponteiro: null, espaco: false,
     };
     ligarEditor();

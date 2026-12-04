@@ -119,4 +119,15 @@ pub struct Backup {
     pub cronograma: Vec<ItemCronograma>,
     #[serde(default)]
     pub contadores: Vec<Contador>,
+    #[serde(default)]
+    pub aprofundamentos: Vec<Aprofundamento>,
+}
+
+/// Matéria estudada marcada como aprofundada (versão pública).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Aprofundamento {
+    /// Nome da matéria normalizado (minúsculas, sem acentos).
+    pub chave: String,
+    pub materia: String,
+    pub feito_em: NaiveDate,
 }

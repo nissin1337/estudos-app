@@ -8,6 +8,13 @@ description = "Controle de estudos com revisão espaçada"
 name = "EstudosApp"
 path = "src/main.rs"
 
+[features]
+# "cronograma": aba Cronograma e aprofundamento pelas semanas do cronograma.
+# Sem ela (cargo build --release --no-default-features) sai a versão pública:
+# aprofundamento a partir dos estudos registrados e dados em outra pasta.
+default = ["cronograma"]
+cronograma = []
+
 [dependencies]
 # Interface gráfica
 eframe = "0.29"

@@ -4,6 +4,7 @@
 mod app;
 mod cronograma;
 mod db;
+mod inicializacao;
 mod models;
 mod revisao;
 

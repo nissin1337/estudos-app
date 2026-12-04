@@ -6,7 +6,7 @@ use chrono::{Local, NaiveDate, NaiveDateTime};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
-use crate::models::{Backup, Contador, Dificuldade, EstudoAtivo, ItemCronograma, Revisao, Sessao};
+use crate::models::{Aprofundamento, Backup, Contador, Dificuldade, EstudoAtivo, ItemCronograma, Revisao, Sessao};
 use crate::revisao::calcular_revisao;
 
 const FMT_DATA_HORA: &str = "%Y-%m-%d %H:%M:%S";
@@ -46,6 +46,11 @@ const ESQUEMA: &str = "
         concluido_em   TEXT,
         aprofundado_em TEXT
     );
+    CREATE TABLE IF NOT EXISTS aprofundamentos (
+        chave    TEXT PRIMARY KEY,
+        materia  TEXT NOT NULL,
+        feito_em TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS contadores (
         id   INTEGER PRIMARY KEY AUTOINCREMENT,
         nome TEXT NOT NULL,
@@ -61,6 +66,9 @@ const COLS_REVISAO: &str =
 const LIMPAR_ATIVO: &str = "DELETE FROM estado WHERE chave IN ('ativo_materia', 'ativo_inicio', 'ativo_fim')";
 
 const ARQUIVO_BANCO: &str = "estudos.db";
+/// Nome da pasta em %APPDATA%. A versão pública usa outra pasta, para nunca
+/// misturar com os dados da versão com cronograma no mesmo PC.
+const NOME_PASTA_APP: &str = if cfg!(feature = "cronograma") { "EstudosApp" } else { "ControleDeEstudos" };
 /// Quantos backups automáticos manter na pasta Backups.
 pub const BACKUPS_MANTIDOS: usize = 10;
 
@@ -155,7 +163,7 @@ struct Config {
 /// Pasta padrão: `%APPDATA%\EstudosApp`. Também guarda o `config.json`.
 pub fn pasta_padrao() -> Result<PathBuf, String> {
     let base = directories::BaseDirs::new().ok_or("Pasta de dados do usuário não encontrada")?;
-    Ok(base.data_dir().join("EstudosApp"))
+    Ok(base.data_dir().join(NOME_PASTA_APP))
 }
 
 fn ler_config() -> Config {
@@ -489,6 +497,35 @@ impl Db {
         Ok(())
     }
 
+    // ---------- aprofundamento pelas matérias estudadas (versão pública) ----------
+
+    /// Matérias já aprofundadas: chave normalizada -> dia.
+    pub fn listar_aprofundamentos(&self) -> rusqlite::Result<Vec<Aprofundamento>> {
+        let mut stmt = self.conn.prepare("SELECT chave, materia, feito_em FROM aprofundamentos")?;
+        let linhas = stmt.query_map([], |row| {
+            Ok(Aprofundamento { chave: row.get(0)?, materia: row.get(1)?, feito_em: ler_data(row, 2)? })
+        })?;
+        linhas.collect()
+    }
+
+    /// Marca (Some) ou desmarca (None) o aprofundamento de uma matéria estudada.
+    pub fn marcar_aprofundamento_materia(
+        &self,
+        chave: &str,
+        materia: &str,
+        dia: Option<NaiveDate>,
+    ) -> rusqlite::Result<()> {
+        match dia {
+            Some(d) => self.conn.execute(
+                "INSERT INTO aprofundamentos (chave, materia, feito_em) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(chave) DO UPDATE SET materia = excluded.materia, feito_em = excluded.feito_em",
+                params![chave, materia, txt_d(d)],
+            )?,
+            None => self.conn.execute("DELETE FROM aprofundamentos WHERE chave = ?1", [chave])?,
+        };
+        Ok(())
+    }
+
     // ---------- contadores de dias ----------
 
     pub fn listar_contadores(&self) -> rusqlite::Result<Vec<Contador>> {
@@ -528,6 +565,7 @@ impl Db {
             revisoes: self.listar_revisoes(true)?,
             cronograma: self.listar_cronograma()?,
             contadores: self.listar_contadores()?,
+            aprofundamentos: self.listar_aprofundamentos()?,
         })
     }
 
@@ -557,6 +595,15 @@ impl Db {
                     r.dominada
                 ],
             )?;
+        }
+        if !b.aprofundamentos.is_empty() {
+            tx.execute("DELETE FROM aprofundamentos", [])?;
+            for a in &b.aprofundamentos {
+                tx.execute(
+                    "INSERT INTO aprofundamentos (chave, materia, feito_em) VALUES (?1, ?2, ?3)",
+                    params![a.chave, a.materia, txt_d(a.feito_em)],
+                )?;
+            }
         }
         if !b.contadores.is_empty() {
             tx.execute("DELETE FROM contadores", [])?;

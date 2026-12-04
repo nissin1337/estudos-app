@@ -6,7 +6,7 @@ use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, Tim
 use eframe::egui::{self, Color32, RichText};
 
 use crate::db::Db;
-use crate::models::{Backup, Contador, Dificuldade, EstudoAtivo, ItemCronograma, Revisao, Sessao};
+use crate::models::{Aprofundamento, Backup, Contador, Dificuldade, EstudoAtivo, ItemCronograma, Revisao, Sessao};
 use crate::revisao::dia_semana;
 
 const VERDE: Color32 = Color32::from_rgb(46, 160, 67);
@@ -190,6 +190,42 @@ fn combina(item: &ItemCronograma, busca: &str) -> bool {
     normalizar(busca).split_whitespace().all(|palavra| alvo.contains(palavra))
 }
 
+/// Matéria que a pessoa já estudou (base do aprofundamento na versão pública).
+struct MateriaEstudada {
+    chave: String,
+    materia: String,
+    primeiro_estudo: NaiveDate,
+}
+
+/// Agrupa as matérias estudadas pela semana (segunda a domingo) do primeiro estudo.
+/// A mesma matéria escrita com outra caixa ou sem acento conta uma vez só.
+fn materias_por_semana(sessoes: &[Sessao]) -> Vec<(NaiveDate, Vec<MateriaEstudada>)> {
+    let mut primeira: std::collections::HashMap<String, MateriaEstudada> = Default::default();
+    for s in sessoes {
+        let nome = s.materia.trim();
+        let chave = normalizar(nome);
+        let dia = s.inicio.date();
+        let m = primeira.entry(chave.clone()).or_insert_with(|| MateriaEstudada {
+            chave,
+            materia: nome.to_string(),
+            primeiro_estudo: dia,
+        });
+        if dia < m.primeiro_estudo {
+            m.primeiro_estudo = dia;
+            m.materia = nome.to_string();
+        }
+    }
+    let mut semanas: std::collections::BTreeMap<NaiveDate, Vec<MateriaEstudada>> = Default::default();
+    for m in primeira.into_values() {
+        let segunda = m.primeiro_estudo - Duration::days(i64::from(m.primeiro_estudo.weekday().num_days_from_monday()));
+        semanas.entry(segunda).or_default().push(m);
+    }
+    for lista in semanas.values_mut() {
+        lista.sort_by(|a, b| a.primeiro_estudo.cmp(&b.primeiro_estudo).then(a.materia.cmp(&b.materia)));
+    }
+    semanas.into_iter().collect()
+}
+
 /// Campo de pesquisa com botão de limpar.
 fn campo_pesquisa(ui: &mut egui::Ui, busca: &mut String) {
     ui.horizontal(|ui| {
@@ -341,6 +377,8 @@ pub struct EstudosApp {
     revisoes: Vec<Revisao>,
     cronograma: Vec<ItemCronograma>,
     contadores: Vec<Contador>,
+    /// Matérias estudadas já aprofundadas (versão pública).
+    aprofundamentos: Vec<Aprofundamento>,
     /// Janela de contadores aberta.
     janela_contadores: Option<JanelaContadores>,
     /// Aba de aprofundamento ativada pelo usuário.
@@ -349,6 +387,8 @@ pub struct EstudosApp {
     ocultar_aprofundados: bool,
     busca_cronograma: String,
     busca_aprofundamento: String,
+    /// Estado da opção "Iniciar junto com o Windows" (lido do registro ao abrir).
+    iniciar_com_windows: bool,
     // Diálogos abertos
     janela_config: bool,
     /// Item do cronograma recém-concluído: pergunta se quer agendar revisão.
@@ -374,6 +414,7 @@ impl EstudosApp {
         let mut app = Self {
             cronograma: Vec::new(),
             contadores: Vec::new(),
+            aprofundamentos: Vec::new(),
             janela_contadores: None,
             aprofundamento_ativo,
             ocultar_concluidos: false,
@@ -382,6 +423,7 @@ impl EstudosApp {
             busca_aprofundamento: String::new(),
             perguntar_revisao: None,
             janela_config: false,
+            iniciar_com_windows: crate::inicializacao::ativo(),
             ativo: None,
             db,
             aba: Aba::Estudo,
@@ -411,6 +453,9 @@ impl EstudosApp {
         app.recarregar();
         if let Some(aviso) = app.db.tirar_aviso() {
             app.erro(aviso);
+        }
+        if app.iniciar_com_windows {
+            crate::inicializacao::corrigir_caminho();
         }
         app
     }
@@ -465,6 +510,10 @@ impl EstudosApp {
         match self.db.listar_contadores() {
             Ok(c) => self.contadores = c,
             Err(e) => self.erro(format!("Erro ao ler os contadores: {e}")),
+        }
+        match self.db.listar_aprofundamentos() {
+            Ok(a) => self.aprofundamentos = a,
+            Err(e) => self.erro(format!("Erro ao ler os aprofundamentos: {e}")),
         }
     }
 
@@ -674,7 +723,10 @@ impl EstudosApp {
                     let rotulo = if revs > 0 { format!("Revisões ({revs})") } else { "Revisões".to_string() };
                     ui.selectable_value(&mut self.aba, Aba::Revisoes, RichText::new(rotulo).size(16.0));
                     ui.selectable_value(&mut self.aba, Aba::Historico, RichText::new("Histórico").size(16.0));
-                    ui.selectable_value(&mut self.aba, Aba::Cronograma, RichText::new("Cronograma").size(16.0));
+                    // A versão pública não tem a aba Cronograma.
+                    if cfg!(feature = "cronograma") {
+                        ui.selectable_value(&mut self.aba, Aba::Cronograma, RichText::new("Cronograma").size(16.0));
+                    }
                     ui.selectable_value(&mut self.aba, Aba::Aprofundamento, RichText::new("Aprofundamento").size(16.0));
                 });
                 ui.add_space(4.0);
@@ -982,13 +1034,127 @@ impl EstudosApp {
     }
 
     /// Aba 5: aprofundamento, que segue as semanas do cronograma depois de ativado.
+    /// Aprofundamento da versão pública: usa as matérias que a pessoa já estudou
+    /// (sessões da aba Estudo), agrupadas pela semana do primeiro estudo.
+    fn aprofundamento_por_estudos(&mut self, ui: &mut egui::Ui, hoje: NaiveDate) {
+        let semanas = materias_por_semana(&self.sessoes);
+        let feitos: std::collections::HashMap<String, NaiveDate> =
+            self.aprofundamentos.iter().map(|a| (a.chave.clone(), a.feito_em)).collect();
+        let total: usize = semanas.iter().map(|(_, l)| l.len()).sum();
+        let qtd_feitos = semanas.iter().flat_map(|(_, l)| l).filter(|m| feitos.contains_key(m.chave.as_str())).count();
+
+        ui.horizontal(|ui| {
+            ui.heading("Aprofundamento");
+            ui.label(RichText::new(format!("{qtd_feitos} de {total} matérias aprofundadas")).strong());
+            ui.checkbox(&mut self.ocultar_aprofundados, "Ocultar aprofundadas");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Desativar").on_hover_text("Esconde a lista; suas marcações ficam salvas").clicked() {
+                    match self.db.set_estado("aprofundamento", "inativo") {
+                        Ok(()) => self.aprofundamento_ativo = false,
+                        Err(e) => self.erro(format!("Erro ao desativar: {e}")),
+                    }
+                }
+            });
+        });
+        ui.add(egui::ProgressBar::new(fracao(qtd_feitos, total)).show_percentage());
+        ui.add_space(6.0);
+        if total == 0 {
+            ui.label("Nenhuma matéria estudada ainda.");
+            ui.label("Registre um estudo na aba \"Estudo\": a matéria aparece aqui na semana em que você estudou.");
+            return;
+        }
+        campo_pesquisa(ui, &mut self.busca_aprofundamento);
+        ui.add_space(4.0);
+
+        let busca = normalizar(self.busca_aprofundamento.trim());
+        let pesquisando = !busca.is_empty();
+        let ocultar = self.ocultar_aprofundados;
+        let primeira_semana = semanas[0].0;
+        // Abre automaticamente a primeira semana com matéria pendente.
+        let semana_atual = semanas
+            .iter()
+            .find(|(_, l)| l.iter().any(|m| !feitos.contains_key(m.chave.as_str())))
+            .map(|(s, _)| *s);
+        let mut mudancas: Vec<(String, String, bool)> = Vec::new();
+
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let mut encontrados = 0;
+            for (segunda, lista) in &semanas {
+                let visiveis: Vec<&MateriaEstudada> = lista
+                    .iter()
+                    .filter(|m| !pesquisando || busca.split_whitespace().all(|p| m.chave.contains(p)))
+                    .collect();
+                if visiveis.is_empty() {
+                    continue;
+                }
+                encontrados += visiveis.len();
+                let n = (*segunda - primeira_semana).num_days() / 7 + 1;
+                let feitos_sem = lista.iter().filter(|m| feitos.contains_key(m.chave.as_str())).count();
+                let completa = feitos_sem == lista.len();
+                let cor = if completa { VERDE } else { ui.visuals().strong_text_color() };
+                let domingo = *segunda + Duration::days(6);
+                let titulo = RichText::new(format!(
+                    "Semana {n}  ({} a {})   ({feitos_sem}/{})",
+                    segunda.format("%d/%m"),
+                    domingo.format("%d/%m/%Y"),
+                    lista.len()
+                ))
+                .size(17.0)
+                .strong()
+                .color(cor);
+                egui::CollapsingHeader::new(titulo)
+                    .id_salt(("aprof_estudos", *segunda))
+                    .default_open(Some(*segunda) == semana_atual)
+                    .open(pesquisando.then_some(true))
+                    .show(ui, |ui| {
+                        if ocultar && completa && !pesquisando {
+                            ui.label(RichText::new("Semana concluída.").color(VERDE));
+                        }
+                        for m in visiveis {
+                            let feito = feitos.get(m.chave.as_str()).copied();
+                            if ocultar && feito.is_some() {
+                                continue;
+                            }
+                            ui.horizontal(|ui| {
+                                let mut marcado = feito.is_some();
+                                if ui.checkbox(&mut marcado, "").changed() {
+                                    mudancas.push((m.chave.clone(), m.materia.clone(), marcado));
+                                }
+                                ui.label(RichText::new(&m.materia).strong());
+                                ui.label(RichText::new(format!("estudada em {}", fmt_data(m.primeiro_estudo))).weak());
+                                if let Some(d) = feito {
+                                    ui.label(RichText::new(format!("aprofundada em {}", fmt_data(d))).color(VERDE));
+                                }
+                            });
+                        }
+                    });
+            }
+            if pesquisando && encontrados == 0 {
+                ui.label("Nenhuma matéria encontrada.");
+            }
+        });
+
+        for (chave, materia, marcado) in mudancas {
+            if let Err(e) = self.db.marcar_aprofundamento_materia(&chave, &materia, marcado.then_some(hoje)) {
+                self.erro(format!("Erro ao atualizar o aprofundamento: {e}"));
+            }
+            self.recarregar();
+        }
+    }
+
     fn aba_aprofundamento(&mut self, ui: &mut egui::Ui, hoje: NaiveDate) {
         ui.add_space(8.0);
         if !self.aprofundamento_ativo {
             ui.heading("Aprofundamento");
             ui.add_space(6.0);
-            ui.label("O aprofundamento acompanha o seu cronograma semana a semana.");
-            ui.label("Depois de ativado, os conteúdos aparecem aqui agrupados pelas semanas do cronograma,");
+            if cfg!(feature = "cronograma") {
+                ui.label("O aprofundamento acompanha o seu cronograma semana a semana.");
+                ui.label("Depois de ativado, os conteúdos aparecem aqui agrupados pelas semanas do cronograma,");
+            } else {
+                ui.label("O aprofundamento acompanha o que você já estudou, semana a semana.");
+                ui.label("Depois de ativado, as matérias registradas na aba \"Estudo\" aparecem aqui");
+                ui.label("agrupadas pela semana em que você as estudou,");
+            }
             ui.label("para você marcar o que já aprofundou.");
             ui.add_space(10.0);
             let botao = egui::Button::new(RichText::new("Ativar aprofundamento").size(18.0).strong().color(Color32::WHITE))
@@ -1000,6 +1166,10 @@ impl EstudosApp {
                     Err(e) => self.erro(format!("Erro ao ativar: {e}")),
                 }
             }
+            return;
+        }
+        if !cfg!(feature = "cronograma") {
+            self.aprofundamento_por_estudos(ui, hoje);
             return;
         }
 
@@ -1046,6 +1216,7 @@ impl EstudosApp {
         // Configurações: pasta dos dados e backups.
         if self.janela_config {
             let mut nova_pasta = None;
+            let mut mudar_inicializacao = None;
             let mut backup_agora = false;
             let mut fechar = false;
             let pasta = self.db.pasta().to_path_buf();
@@ -1074,6 +1245,13 @@ impl EstudosApp {
                     "Ao escolher uma pasta sem dados, o app copia os dados atuais para lá. \
                      Se a pasta já tiver um estudos.db (ex.: depois de formatar), o app abre esses dados.",
                 );
+
+                ui.separator();
+                ui.label(RichText::new("Inicialização").strong().size(16.0));
+                let mut iniciar = self.iniciar_com_windows;
+                if ui.checkbox(&mut iniciar, "Iniciar junto com o Windows").changed() {
+                    mudar_inicializacao = Some(iniciar);
+                }
 
                 ui.separator();
                 ui.label(RichText::new("Backup automático").strong().size(16.0));
@@ -1109,6 +1287,19 @@ impl EstudosApp {
             });
             if let Some(p) = nova_pasta {
                 self.trocar_pasta(ctx, p);
+            }
+            if let Some(ligar) = mudar_inicializacao {
+                match crate::inicializacao::definir(ligar) {
+                    Ok(()) => {
+                        self.iniciar_com_windows = ligar;
+                        self.info(if ligar {
+                            "O app vai abrir junto com o Windows.".into()
+                        } else {
+                            "O app não vai mais abrir junto com o Windows.".into()
+                        });
+                    }
+                    Err(e) => self.erro(format!("Erro ao configurar a inicialização: {e}")),
+                }
             }
             if backup_agora {
                 match self.db.backup_automatico() {
@@ -1620,6 +1811,28 @@ mod testes {
             concluido_em: None,
             aprofundado_em: None,
         }
+    }
+
+    fn sessao(materia: &str, dia: u32) -> Sessao {
+        let inicio = NaiveDate::from_ymd_opt(2026, 12, dia).unwrap().and_hms_opt(10, 0, 0).unwrap();
+        Sessao { id: 0, materia: materia.into(), inicio, fim: inicio, duracao_seg: 60, dificuldade: Dificuldade::Medio }
+    }
+
+    #[test]
+    fn materias_agrupadas_pela_semana_do_primeiro_estudo() {
+        // 01/12/2026 é terça (semana de 30/11); 08/12 é terça da semana seguinte.
+        let sessoes = vec![
+            sessao("Física 1", 8),
+            sessao("Matemática – Funções", 1),
+            sessao("matematica – funcoes", 9), // mesma matéria, outra grafia
+            sessao("Física 1", 2),
+        ];
+        let semanas = materias_por_semana(&sessoes);
+        assert_eq!(semanas.len(), 1);
+        assert_eq!(semanas[0].0, NaiveDate::from_ymd_opt(2026, 11, 30).unwrap());
+        let nomes: Vec<&str> = semanas[0].1.iter().map(|m| m.materia.as_str()).collect();
+        assert_eq!(nomes, ["Matemática – Funções", "Física 1"]);
+        assert_eq!(semanas[0].1[1].primeiro_estudo, NaiveDate::from_ymd_opt(2026, 12, 2).unwrap());
     }
 
     #[test]

@@ -155,6 +155,7 @@
       case "linha": return linhaPartes(g.pts, g.s || 0, larg);
       case "solido": return solidoPartes(g.n, g.x, g.y, g.w, g.h);
       case "eixos": return eixosPartes(g.x, g.y, g.w, g.h, larg);
+      case "partes": return g.ps; // sólido/eixos já girados: guarda as linhas prontas
       default: return [];
     }
   }
@@ -174,6 +175,8 @@
       case "poli":
       case "linha":
         return { ...g, pts: mapa(g.pts) };
+      case "partes":
+        return { ...g, ps: g.ps.map((p) => ({ ...p, pts: mapa(p.pts) })) };
       case "elipse": {
         const [cx, cy] = f(g.cx, g.cy);
         const a = g.a || 0;

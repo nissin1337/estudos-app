@@ -671,7 +671,31 @@ const Quadros = (() => {
       const b = caixaDe(sel);
       const travado = sel.every((e) => e.trav);
       contornoTela(ctx, b, travado ? "#94a3b8" : "#3b82f6", travado);
-      if (!travado && !ed.editando) for (const a of alcas(b)) {
+      if (!travado && !ed.editando) for (const a of alcas(b, giravel(sel))) {
+        if (a.id === "rot") {
+          // Alça de girar: bolinha com seta circular, ligada à borda de baixo.
+          ctx.strokeStyle = "#3b82f6";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y - 26);
+          ctx.lineTo(a.x, a.y - 8);
+          ctx.stroke();
+          ctx.fillStyle = "#ffffff";
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(a.x, a.y, 8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(a.x, a.y, 4, -Math.PI * 0.15, Math.PI * 1.35);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(a.x + 4.6, a.y - 3.6);
+          ctx.lineTo(a.x + 3.9, a.y - 0.4);
+          ctx.lineTo(a.x + 1.2, a.y - 2.2);
+          ctx.stroke();
+          continue;
+        }
         ctx.fillStyle = "#ffffff";
         ctx.strokeStyle = "#3b82f6";
         ctx.lineWidth = 1.5;
@@ -770,11 +794,15 @@ const Quadros = (() => {
   }
 
   /** Alças de redimensionar (em coordenadas da tela). */
-  function alcas(b) {
+  /** Só dá para girar se houver traço ou forma na seleção (texto, nota e imagem apenas acompanham). */
+  const giravel = (sel) => sel.some((e) => !e.trav && (e.t === "traco" || e.t === "forma"));
+
+  function alcas(b, girar = false) {
     const a = naTela(b.x, b.y);
     const x0 = a.x - 4, y0 = a.y - 4, x1 = a.x + b.w * ed.cam.z + 4, y1 = a.y + b.h * ed.cam.z + 4;
     const mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
     return [
+      ...(girar ? [{ id: "rot", x: mx, y: y1 + 26, cursor: "grab" }] : []),
       { id: "nw", x: x0, y: y0, cursor: "nwse-resize" }, { id: "n", x: mx, y: y0, cursor: "ns-resize" },
       { id: "ne", x: x1, y: y0, cursor: "nesw-resize" }, { id: "e", x: x1, y: my, cursor: "ew-resize" },
       { id: "se", x: x1, y: y1, cursor: "nwse-resize" }, { id: "s", x: mx, y: y1, cursor: "ns-resize" },
@@ -785,13 +813,13 @@ const Quadros = (() => {
   function alcaEm(sx, sy) {
     const sel = selecionados();
     if (!sel.length || sel.every((e) => e.trav) || ed.editando) return null;
-    return alcas(caixaDe(sel)).find((a) => Math.abs(a.x - sx) <= 7 && Math.abs(a.y - sy) <= 7) || null;
+    return alcas(caixaDe(sel), giravel(sel)).find((a) => Math.abs(a.x - sx) <= (a.id === "rot" ? 10 : 7) && Math.abs(a.y - sy) <= (a.id === "rot" ? 10 : 7)) || null;
   }
 
   // ======================================================================
   // Acerto (clique em cima de um elemento)
   // ======================================================================
-  function acerta(el, x, y, tol) {
+  function acerta(el, x, y, tol, soContorno = false) {
     const b = caixa(el);
     if (x < b.x - tol || x > b.x + b.w + tol || y < b.y - tol || y > b.y + b.h + tol) return false;
     switch (el.t) {
@@ -800,6 +828,7 @@ const Quadros = (() => {
       case "forma": {
         const ps = partesDe(el);
         if (ps.some((p) => F.distPolilinha(p.pts, p.fechado, x, y) <= el.larg / 2 + tol)) return true;
+        if (soContorno && !el.preench) return false;
         const area = ps.find((p) => p.fechado && !p.cheio);
         return !!area && F.dentroPoligono(area.pts, x, y);
       }
@@ -1166,12 +1195,13 @@ const Quadros = (() => {
     const largura = barra.offsetWidth, altura = barra.offsetHeight;
     let x = a.x + (b.w * ed.cam.z) / 2 - largura / 2;
     let y = a.y - altura - 18;
-    if (y < 8) y = a.y + b.h * ed.cam.z + 18;
+    // Embaixo da seleção: deixa espaço para a alça de girar.
+    if (y < 8) y = a.y + b.h * ed.cam.z + (giravel(sel) ? 48 : 18);
     // Não cobre a barra de ferramentas da esquerda.
     x = limitar(x, Math.min(76, Math.max(8, ed.w - largura - 8)), ed.w - largura - 8);
     y = limitar(y, 8, ed.h - altura - 8);
     barra.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
-    barra.classList.toggle("escondida", !!(ed.g && (ed.g.tipo === "mover" || ed.g.tipo === "redim")));
+    barra.classList.toggle("escondida", !!(ed.g && (ed.g.tipo === "mover" || ed.g.tipo === "redim" || ed.g.tipo === "girar")));
   }
 
   // ======================================================================
@@ -1638,6 +1668,9 @@ const Quadros = (() => {
       case "redim":
         redimensionar(mundo(s.x, s.y), e.shiftKey !== g.proporcional);
         break;
+      case "girar":
+        girar(mundo(s.x, s.y), e.shiftKey);
+        break;
       case "laco": {
         const p = mundo(s.x, s.y);
         g.x1 = p.x;
@@ -1709,6 +1742,7 @@ const Quadros = (() => {
         break;
       case "mover":
       case "redim":
+      case "girar":
         if (g.mudou) {
           ed.hist.push(g.antes);
           ed.futuro = [];
@@ -1852,7 +1886,8 @@ const Quadros = (() => {
         }
         continue;
       }
-      if (pontos.some((p) => acerta(el, p.x, p.y, r))) {
+      // Forma sem preenchimento só apaga ao passar na linha: o que está escrito dentro dela sai primeiro.
+      if (pontos.some((p) => acerta(el, p.x, p.y, r, true))) {
         mudou = true;
         apagados.add(el.id);
       } else {
@@ -1925,9 +1960,51 @@ const Quadros = (() => {
     const sel = selecionados().filter((e) => !e.trav);
     if (!sel.length) return;
     const b = caixaDe(sel);
+    if (alca.id === "rot") {
+      const c = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
+      const p = mundo(alca.x, alca.y);
+      ed.g = { tipo: "girar", c, a0: Math.atan2(p.y - c.y, p.x - c.x), ang: 0, antes: ed.doc.els, orig: new Map(sel.map((e) => [e.id, e])), mudou: false };
+      ed.sobre.style.cursor = "grabbing";
+      return;
+    }
     // Imagens e PDFs mantêm a proporção pelos cantos (Shift inverte).
     const proporcional = alca.id.length === 2 && sel.some((e) => e.t === "imagem" || e.t === "texto");
     ed.g = { tipo: "redim", alca: alca.id, b0: b, antes: ed.doc.els, orig: new Map(sel.map((e) => [e.id, e])), mudou: false, proporcional };
+  }
+
+  /** Gira a seleção em volta do centro (Shift: de 15 em 15 graus; perto de 0/90/180/270 encaixa). */
+  function girar(p, passo15) {
+    const g = ed.g;
+    let ang = Math.atan2(p.y - g.c.y, p.x - g.c.x) - g.a0;
+    ang = Math.atan2(Math.sin(ang), Math.cos(ang));
+    const q = Math.PI / 12;
+    if (passo15) ang = Math.round(ang / q) * q;
+    else if (Math.abs(ang - Math.round(ang / (Math.PI / 2)) * (Math.PI / 2)) < (3 * Math.PI) / 180) ang = Math.round(ang / (Math.PI / 2)) * (Math.PI / 2);
+    g.ang = ang;
+    g.mudou = true;
+    ed.doc.els = g.antes.map((el) => (g.orig.has(el.id) ? girarEl(g.orig.get(el.id), g.c, ang) : el));
+    pedirBase();
+    pedirSobre();
+  }
+
+  function girarEl(el, c, ang) {
+    const cos = Math.cos(ang), sin = Math.sin(ang);
+    const f = (x, y) => [c.x + (x - c.x) * cos - (y - c.y) * sin, c.y + (x - c.x) * sin + (y - c.y) * cos];
+    if (el.t === "traco") return transformarEl(el, f, 1, 1);
+    if (el.t === "forma") {
+      let gf = el.g;
+      if (gf.k === "solido" || gf.k === "eixos") gf = { k: "partes", ps: F.partes(gf, el.larg) };
+      gf = F.transformar(gf, f, 1, 1);
+      if (gf.k === "elipse") gf = { ...gf, a: (el.g.a || 0) + ang };
+      return { ...el, g: gf };
+    }
+    if (el.t === "texto" || el.t === "nota" || el.t === "imagem") {
+      // Não giram: só acompanham o centro da seleção.
+      const b = caixa(el);
+      const [nx, ny] = f(b.x + b.w / 2, b.y + b.h / 2);
+      return moverEl(el, nx - (b.x + b.w / 2), ny - (b.y + b.h / 2));
+    }
+    return el;
   }
 
   function redimensionar(p, proporcional) {
@@ -2377,6 +2454,7 @@ const Quadros = (() => {
       ["Delete", "Apagar seleção"],
       ["[  ]", "Enviar para trás / trazer para frente"],
       ["Setas", "Mover a seleção (Shift: 10x)"],
+      ["Bolinha embaixo", "Girar a seleção (Shift: de 15 em 15°)"],
       ["Ctrl + roda", "Zoom (roda sozinha rola; Shift + roda rola para o lado)"],
       ["Shift + 1 / Shift + 2", "Ver tudo / ver a seleção"],
       ["Ctrl + 0", "Zoom 100%"],

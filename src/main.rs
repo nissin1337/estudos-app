@@ -79,6 +79,10 @@ fn main() {
             quadros::importar_arquivos,
             quadros::escolher_arquivos,
             quadros::salvar_imagem,
+            quadros::achar_pdf,
+            quadros::ler_pdf,
+            quadros::guardar_pdf,
+            quadros::ler_pdf_quadro,
             quadros::exportar_png,
         ])
         .build(tauri::generate_context!());
